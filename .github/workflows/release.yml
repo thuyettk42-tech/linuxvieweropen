@@ -1,0 +1,51 @@
+name: Release
+
+# Builds the Ubuntu package (.deb) and publishes it as a GitHub Release.
+#   Start it by pushing a tag such as v0.2.0 (the number must match the
+#   version in Cargo.toml), or run it by hand from the Actions tab.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    name: Build .deb (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libssl-dev \
+            libturbojpeg0-dev libpulse-dev libpipewire-0.3-dev clang pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+      - name: Build the package
+        run: sh packaging/build-deb.sh
+      - name: Checksums
+        run: cd dist && sha256sum -- *.deb > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linuxviewer-deb
+          path: dist/*
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "LinuxViewer ${GITHUB_REF_NAME#v}" \
+            --notes "Install on Ubuntu 24.04 or newer: sudo apt install ./linuxviewer_*_amd64.deb"
