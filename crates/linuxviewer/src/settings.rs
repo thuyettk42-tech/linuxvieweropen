@@ -30,6 +30,10 @@ pub struct Settings {
     pub check_for_updates: bool,
     /// Newest release already announced by a desktop notification.
     pub notified_update: Option<String>,
+    /// Frames per second of screen recordings: 10, 15 or 30.
+    pub record_fps: u32,
+    /// Recording quality: "small", "balanced" or "high".
+    pub record_quality: String,
 }
 
 impl Default for Settings {
@@ -50,6 +54,8 @@ impl Default for Settings {
             portal_restore_token: None,
             check_for_updates: true,
             notified_update: None,
+            record_fps: 15,
+            record_quality: "balanced".into(),
         }
     }
 }
@@ -98,6 +104,12 @@ fn parse(bytes: &[u8]) -> Settings {
         .map(|mut settings| {
             settings.recent_partners.truncate(10);
             settings.scroll_sensitivity = settings.scroll_sensitivity.clamp(0.25, 2.0);
+            if ![10, 15, 30].contains(&settings.record_fps) {
+                settings.record_fps = 15;
+            }
+            if !["small", "balanced", "high"].contains(&settings.record_quality.as_str()) {
+                settings.record_quality = "balanced".into();
+            }
             settings
         })
         .unwrap_or_default()
@@ -148,6 +160,16 @@ mod tests {
     fn scroll_sensitivity_is_clamped() {
         assert_eq!(parse(br#"{"scrollSensitivity":99}"#).scroll_sensitivity, 2.0);
         assert_eq!(parse(br#"{"scrollSensitivity":0}"#).scroll_sensitivity, 0.25);
+    }
+
+    #[test]
+    fn recording_options_fall_back_to_valid_values() {
+        let settings = parse(br#"{"recordFps":24,"recordQuality":"ultra"}"#);
+        assert_eq!(settings.record_fps, 15);
+        assert_eq!(settings.record_quality, "balanced");
+        let settings = parse(br#"{"recordFps":30,"recordQuality":"high"}"#);
+        assert_eq!(settings.record_fps, 30);
+        assert_eq!(settings.record_quality, "high");
     }
 
     #[test]

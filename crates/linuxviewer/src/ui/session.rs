@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use ultraviewer_protocol::commands::RemoteAction;
 
-use super::capture::{self, Capture, Recorder};
+use super::capture::{self, Capture, RecordOptions, Recorder};
 use super::chat::{clipboard_button, ChatPanel};
 use crate::i18n::{tr, trf};
 use crate::settings;
@@ -454,6 +454,14 @@ impl SessionPage {
             };
             p.model.set_quality(quality);
         }));
+        radio("record-fps", settings::get().record_fps.to_string().to_variant(), Box::new(|_, v| {
+            let fps = v.get::<String>().and_then(|s| s.parse::<u32>().ok()).unwrap_or(15);
+            settings::update(|s| s.record_fps = fps);
+        }));
+        radio("record-quality", settings::get().record_quality.to_variant(), Box::new(|_, v| {
+            let quality = v.get::<String>().unwrap_or_else(|| "balanced".into());
+            settings::update(|s| s.record_quality = quality);
+        }));
         radio("monitor", 0i32.to_variant(), Box::new(|p, v| {
             p.model.select_monitor(v.get::<i32>().unwrap_or(0).max(0) as usize);
         }));
@@ -480,6 +488,16 @@ impl SessionPage {
         };
         video.append(Some(&label), Some("session.record"));
         self.capture_menu.append_section(None, &video);
+        let frame_rate = gio::Menu::new();
+        for fps in ["10", "15", "30"] {
+            frame_rate.append(Some(&trf("{} frames per second", &[fps])), Some(&format!("session.record-fps::{fps}")));
+        }
+        self.capture_menu.append_section(Some(&tr("Recording frame rate")), &frame_rate);
+        let record_quality = gio::Menu::new();
+        record_quality.append(Some(&tr("Small file")), Some("session.record-quality::small"));
+        record_quality.append(Some(&tr("Balanced")), Some("session.record-quality::balanced"));
+        record_quality.append(Some(&tr("High quality")), Some("session.record-quality::high"));
+        self.capture_menu.append_section(Some(&tr("Recording quality")), &record_quality);
     }
 
     fn refresh(&self) {
@@ -620,24 +638,25 @@ impl SessionPage {
             return;
         }
         let Some(capture) = self.current_capture() else { return };
-        match Recorder::start(capture.width, capture.height, &self.peer_title()) {
+        match Recorder::start(capture.width, capture.height, &self.peer_title(), RecordOptions::from_settings()) {
             Ok(recorder) => {
+                let fps = recorder.fps;
                 *self.recorder.borrow_mut() = Some(recorder);
                 self.capture_button.add_css_class("error");
                 self.rebuild_capture_menu();
-                // Frames are written at a constant 15 fps (repeating the last
+                // Frames are written at a constant rate (repeating the last
                 // decoded frame), so the video keeps real time even when the
                 // remote screen is idle.
                 let weak = self.self_weak();
                 let mut written: u64 = 0;
                 let mut last_label = 0;
-                let timer = glib::timeout_add_local(Duration::from_millis(1000 / 15), move || {
+                let timer = glib::timeout_add_local(Duration::from_millis(u64::from(1000 / fps)), move || {
                     let Some(page) = weak.as_ref().and_then(|w| w.upgrade()) else { return glib::ControlFlow::Break };
                     let guard = page.recorder.borrow();
                     let Some(recorder) = guard.as_ref() else { return glib::ControlFlow::Break };
                     let Some(capture) = page.current_capture() else { return glib::ControlFlow::Continue };
                     let elapsed = recorder.started.elapsed();
-                    let due = (elapsed.as_secs_f64() * 15.0) as u64 + 1;
+                    let due = (elapsed.as_secs_f64() * f64::from(fps)) as u64 + 1;
                     let mut ok = true;
                     while written < due && ok {
                         ok = recorder.push(capture.width, capture.height, capture.pixels.clone());

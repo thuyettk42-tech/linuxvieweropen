@@ -100,12 +100,61 @@ pub fn ffmpeg_available() -> bool {
         .unwrap_or(false)
 }
 
-/// Silent H.264 recording through an ffmpeg child process, up to
-/// 1920 × 1080 at 15 frames per second.
+/// Frame rate and compression of a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordOptions {
+    pub fps: u32,
+    /// x264 constant rate factor: lower is better quality and a bigger file.
+    pub crf: u32,
+}
+
+impl RecordOptions {
+    pub fn from_settings() -> Self {
+        let settings = settings::get();
+        Self::new(settings.record_fps, &settings.record_quality)
+    }
+
+    pub fn new(fps: u32, quality: &str) -> Self {
+        let fps = if [10, 15, 30].contains(&fps) { fps } else { 15 };
+        let crf = match quality {
+            "small" => 28,
+            "high" => 18,
+            _ => 23,
+        };
+        Self { fps, crf }
+    }
+}
+
+/// Recording size: the remote frame, shrunk to fit 1920 × 1080 and rounded
+/// down to even numbers as H.264 requires.
+fn output_size(width: usize, height: usize) -> (usize, usize) {
+    let scale = (1920.0 / width.max(1) as f64).min(1080.0 / height.max(1) as f64).min(1.0);
+    let out_w = ((width as f64 * scale) as usize / 2 * 2).max(2);
+    let out_h = ((height as f64 * scale) as usize / 2 * 2).max(2);
+    (out_w, out_h)
+}
+
+/// ffmpeg arguments that read raw BGRA frames from stdin; the output path
+/// is added by the caller.
+fn ffmpeg_arguments(width: usize, height: usize, options: RecordOptions) -> Vec<String> {
+    let (out_w, out_h) = output_size(width, height);
+    let mut arguments: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s"].iter().map(|s| s.to_string()).collect();
+    arguments.push(format!("{width}x{height}"));
+    arguments.extend(["-r".to_string(), options.fps.to_string(), "-i".into(), "-".into(), "-an".into(), "-vf".into()]);
+    arguments.push(format!("scale={out_w}:{out_h}"));
+    arguments.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf"].iter().map(|s| s.to_string()));
+    arguments.push(options.crf.to_string());
+    arguments.extend(["-pix_fmt", "yuv420p", "-movflags", "+faststart"].iter().map(|s| s.to_string()));
+    arguments
+}
+
+/// Silent H.264 recording through an ffmpeg child process, scaled down to
+/// at most 1920 × 1080.
 pub struct Recorder {
     pub path: PathBuf,
     pub width: usize,
     pub height: usize,
+    pub fps: u32,
     sender: Option<SyncSender<Arc<Vec<u8>>>>,
     child: Option<Child>,
     writer: Option<std::thread::JoinHandle<()>>,
@@ -113,22 +162,15 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn start(width: usize, height: usize, peer: &str) -> Result<Self, String> {
+    pub fn start(width: usize, height: usize, peer: &str, options: RecordOptions) -> Result<Self, String> {
         if !ffmpeg_available() {
             return Err(tr("Recording needs ffmpeg. Install the ffmpeg package and try again."));
         }
         let folder = capture_folder();
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let path = folder.join(default_file_name(peer, "mp4"));
-        let scale = (1920.0 / width as f64).min(1080.0 / height as f64).min(1.0);
-        let out_w = ((width as f64 * scale) as usize / 2 * 2).max(2);
-        let out_h = ((height as f64 * scale) as usize / 2 * 2).max(2);
         let mut child = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s"])
-            .arg(format!("{width}x{height}"))
-            .args(["-r", "15", "-i", "-", "-an", "-vf"])
-            .arg(format!("scale={out_w}:{out_h}"))
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+            .args(ffmpeg_arguments(width, height, options))
             .arg(&path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -144,7 +186,7 @@ impl Recorder {
                 }
             }
         });
-        Ok(Self { path, width, height, sender: Some(sender), child: Some(child), writer: Some(writer), started: std::time::Instant::now() })
+        Ok(Self { path, width, height, fps: options.fps, sender: Some(sender), child: Some(child), writer: Some(writer), started: std::time::Instant::now() })
     }
 
     /// Adds one frame; frames of a different size end the recording.
@@ -202,5 +244,39 @@ impl Drop for Recorder {
                 let _ = child.wait();
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_options_map_quality_and_reject_unknown_values() {
+        assert_eq!(RecordOptions::new(15, "balanced"), RecordOptions { fps: 15, crf: 23 });
+        assert_eq!(RecordOptions::new(30, "high"), RecordOptions { fps: 30, crf: 18 });
+        assert_eq!(RecordOptions::new(10, "small"), RecordOptions { fps: 10, crf: 28 });
+        assert_eq!(RecordOptions::new(24, "weird"), RecordOptions { fps: 15, crf: 23 });
+    }
+
+    #[test]
+    fn output_size_fits_1080p_and_is_even() {
+        assert_eq!(output_size(1920, 1080), (1920, 1080));
+        assert_eq!(output_size(3840, 2160), (1920, 1080));
+        assert_eq!(output_size(1281, 721), (1280, 720));
+        assert_eq!(output_size(1, 1), (2, 2));
+        let (w, h) = output_size(2560, 1600);
+        assert!(w <= 1920 && h <= 1080 && w % 2 == 0 && h % 2 == 0);
+    }
+
+    #[test]
+    fn ffmpeg_arguments_carry_size_rate_and_quality() {
+        let arguments = ffmpeg_arguments(3840, 2160, RecordOptions { fps: 30, crf: 18 });
+        let joined = arguments.join(" ");
+        assert!(joined.contains("-s 3840x2160"));
+        assert!(joined.contains("-r 30 -i -"));
+        assert!(joined.contains("scale=1920:1080"));
+        assert!(joined.contains("-crf 18"));
+        assert!(joined.ends_with("+faststart"));
     }
 }
