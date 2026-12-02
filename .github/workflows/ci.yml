@@ -33,7 +33,7 @@ jobs:
             libturbojpeg0-dev libpulse-dev libpipewire-0.3-dev clang pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       # Ubuntu 24.04 ships GTK 4.14 / libadwaita 1.5, so drop the default
       # gtk_4_16 feature but keep the captcha (WebKitGTK) one.
@@ -41,10 +41,9 @@ jobs:
         run: cargo build -p linuxviewer --locked --no-default-features --features captcha
       - name: Test
         run: cargo test -p linuxviewer --locked --no-default-features --features captcha
-      # Advisory for now: the codebase has not been formatted/linted in CI before.
-      - name: Format check
-        continue-on-error: true
-        run: cargo fmt --all -- --check
+      # Advisory until the existing warnings are cleaned up. rustfmt is not
+      # enforced: the upstream code is not rustfmt-formatted and reformatting it
+      # would make every merge from upstream conflict.
       - name: Clippy
         continue-on-error: true
         run: cargo clippy --workspace --locked --no-default-features --features linuxviewer/captcha -- -D warnings
