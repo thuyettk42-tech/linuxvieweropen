@@ -14,9 +14,9 @@ use crate::runtime;
 use crate::settings;
 use crate::ui::window::MainWindow;
 
-pub const RELEASES_PAGE: &str = "https://github.com/thehieucf/LinuxViewer/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/thuyettk42-tech/linuxvieweropen/releases/latest";
 const API_HOST: &str = "api.github.com";
-const API_PATH: &str = "/repos/thehieucf/LinuxViewer/releases/latest";
+const API_PATH: &str = "/repos/thuyettk42-tech/linuxvieweropen/releases/latest";
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 const MAXIMUM_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
@@ -176,12 +176,12 @@ mod tests {
 
     #[test]
     fn plain_and_chunked_responses() {
-        let json = br#"{"tag_name":"v0.1.4","html_url":"https://github.com/thehieucf/LinuxViewer/releases/tag/v0.1.4","draft":false,"prerelease":false}"#;
+        let json = br#"{"tag_name":"v0.1.4","html_url":"https://github.com/thuyettk42-tech/linuxvieweropen/releases/tag/v0.1.4","draft":false,"prerelease":false}"#;
         let mut plain = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec();
         plain.extend_from_slice(json);
         let release = parse_release(&response_body(&plain).unwrap()).unwrap().unwrap();
         assert_eq!(release.version, "0.1.4");
-        assert_eq!(release.url, "https://github.com/thehieucf/LinuxViewer/releases/tag/v0.1.4");
+        assert_eq!(release.url, "https://github.com/thuyettk42-tech/linuxvieweropen/releases/tag/v0.1.4");
 
         let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
         let (a, b) = json.split_at(20);

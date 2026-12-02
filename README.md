@@ -36,7 +36,7 @@ install.sh                     Build + cài đặt / gỡ cài đặt
 
 ## Tải về
 
-Bản cài sẵn ở trang [Releases](https://github.com/thehieucf/LinuxViewer/releases/latest):
+Bản cài sẵn ở trang [Releases](https://github.com/thuyettk42-tech/linuxvieweropen/releases/latest):
 
 | Distro | File | Cài đặt |
 |---|---|---|
@@ -58,7 +58,7 @@ Fedora: `sudo dnf install gtk4-devel libadwaita-devel webkitgtk6.0-devel openssl
 ## Build & chạy
 
 ```sh
-git clone https://github.com/thehieucf/LinuxViewer.git && cd LinuxViewer
+git clone https://github.com/thuyettk42-tech/linuxvieweropen.git && cd linuxvieweropen
 cargo test --workspace            # 55 test
 cargo build --release
 ./target/release/linuxviewer

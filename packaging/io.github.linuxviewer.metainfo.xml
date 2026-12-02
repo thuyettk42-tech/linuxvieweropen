@@ -14,8 +14,8 @@
   <developer id="io.github.thehieucf">
     <name>thehieucf</name>
   </developer>
-  <url type="homepage">https://github.com/thehieucf/LinuxViewer</url>
-  <url type="bugtracker">https://github.com/thehieucf/LinuxViewer/issues</url>
+  <url type="homepage">https://github.com/thuyettk42-tech/linuxvieweropen</url>
+  <url type="bugtracker">https://github.com/thuyettk42-tech/linuxvieweropen/issues</url>
   <launchable type="desktop-id">io.github.linuxviewer.desktop</launchable>
   <categories>
     <category>Network</category>

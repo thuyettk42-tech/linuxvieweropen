@@ -29,8 +29,8 @@ pub fn present_about(parent: &impl IsA<gtk::Widget>) {
             tr("LinuxViewer is an independent implementation and not an official UltraViewer product. Only connect to computers you are authorized to access.")
         ))
         .license_type(gtk::License::MitX11)
-        .website("https://github.com/thehieucf/LinuxViewer")
-        .issue_url("https://github.com/thehieucf/LinuxViewer/issues")
+        .website("https://github.com/thuyettk42-tech/linuxvieweropen")
+        .issue_url("https://github.com/thuyettk42-tech/linuxvieweropen/issues")
         .developer_name("thehieucf")
         .developers(["thehieucf https://github.com/thehieucf"])
         .build();

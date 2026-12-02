@@ -41,7 +41,7 @@ Recommends: xdg-desktop-portal, pipewire, gnome-keyring | kwalletmanager | keepa
 Suggests: ffmpeg
 Section: net
 Priority: optional
-Homepage: https://github.com/thehieucf/LinuxViewer
+Homepage: https://github.com/thuyettk42-tech/linuxvieweropen
 Description: UltraViewer-compatible remote desktop client
  Control another computer with its UltraViewer ID and password, or share this
  Linux computer: screen, keyboard and mouse, computer audio, chat, clipboard,

@@ -9,7 +9,7 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["thehieucf"]
-repository = "https://github.com/thehieucf/LinuxViewer"
+repository = "https://github.com/thuyettk42-tech/linuxvieweropen"
 
 [profile.release]
 lto = "thin"

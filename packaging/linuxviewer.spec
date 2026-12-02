@@ -6,7 +6,7 @@ Version:        %{version}
 Release:        1
 Summary:        UltraViewer-compatible remote desktop client
 License:        MIT
-URL:            https://github.com/thehieucf/LinuxViewer
+URL:            https://github.com/thuyettk42-tech/linuxvieweropen
 Recommends:     xdg-desktop-portal
 Recommends:     pipewire
 Suggests:       ffmpeg
