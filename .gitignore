@@ -21,3 +21,8 @@ registration*.json
 # UltraViewer Windows binaries kept locally for reverse engineering
 /UltraViewer/
 /UltraViewer_setup_*.exe
+
+# Downloaded release artifacts
+linuxviewer-deb/
+linuxviewer-deb.zip
+*.deb
