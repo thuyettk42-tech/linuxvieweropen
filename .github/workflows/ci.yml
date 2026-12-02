@@ -46,4 +46,4 @@ jobs:
       # would make every merge from upstream conflict.
       - name: Clippy
         continue-on-error: true
-        run: cargo clippy --workspace --locked --no-default-features --features linuxviewer/captcha -- -D warnings
+        run: cargo clippy --workspace --locked --no-default-features --features linuxviewer/captcha --message-format short -- -D warnings
