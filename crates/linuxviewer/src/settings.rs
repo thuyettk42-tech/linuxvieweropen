@@ -88,9 +88,13 @@ thread_local! {
 }
 
 fn load() -> Settings {
-    std::fs::read(settings_path())
+    std::fs::read(settings_path()).map(|bytes| parse(&bytes)).unwrap_or_default()
+}
+
+/// Parses a settings file, falling back to defaults and clamping values.
+fn parse(bytes: &[u8]) -> Settings {
+    serde_json::from_slice::<Settings>(bytes)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
         .map(|mut settings| {
             settings.recent_partners.truncate(10);
             settings.scroll_sensitivity = settings.scroll_sensitivity.clamp(0.25, 2.0);
@@ -119,4 +123,48 @@ pub fn update(change: impl FnOnce(&mut Settings)) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_json_falls_back_to_defaults() {
+        let settings = parse(b"not json");
+        assert_eq!(settings.language, "system");
+        assert!(settings.remember_partners);
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let settings = parse(br#"{"language":"vi"}"#);
+        assert_eq!(settings.language, "vi");
+        assert!(settings.share_clipboard);
+        assert_eq!(settings.scroll_sensitivity, 1.0);
+    }
+
+    #[test]
+    fn scroll_sensitivity_is_clamped() {
+        assert_eq!(parse(br#"{"scrollSensitivity":99}"#).scroll_sensitivity, 2.0);
+        assert_eq!(parse(br#"{"scrollSensitivity":0}"#).scroll_sensitivity, 0.25);
+    }
+
+    #[test]
+    fn recent_partners_are_truncated_to_ten() {
+        let partners: Vec<String> = (0..25).map(|i| format!("\"{i}\"")).collect();
+        let json = format!(r#"{{"recentPartners":[{}]}}"#, partners.join(","));
+        assert_eq!(parse(json.as_bytes()).recent_partners.len(), 10);
+    }
+
+    #[test]
+    fn serialization_round_trips() {
+        let mut settings = Settings::default();
+        settings.language = "en".into();
+        settings.recent_partners = vec!["123 456 789".into()];
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        let back = parse(&bytes);
+        assert_eq!(back.language, "en");
+        assert_eq!(back.recent_partners, settings.recent_partners);
+    }
 }

@@ -360,6 +360,92 @@ mod tests {
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("linuxviewer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn load(directory: &Path) -> Result<ClientRegistrationRequest, ProfileError> {
+        load_or_create_in(directory, network(), "host", "user", "6.8.0")
+    }
+
+    #[test]
+    fn operating_system_wire_value_maps_kernel_numbers() {
+        assert_eq!(operating_system_wire_value("7.2.9-arch1-1"), "9|7|0|2|0|0");
+        assert_eq!(operating_system_wire_value("6.8.0-45-generic"), "0|6|0|8|0|0");
+        assert_eq!(operating_system_wire_value(""), "0|0|0|0|0|0");
+        assert_eq!(operating_system_wire_value("not-a-version"), "0|0|0|0|0|0");
+    }
+
+    #[test]
+    fn user_name_wire_value_encodes_only_when_needed() {
+        assert_eq!(user_name_wire_value("alice"), "alice");
+        assert_eq!(user_name_wire_value("a:b"), "YTpi");
+        assert_eq!(user_name_wire_value("người"), "bmfGsOG7nWk=");
+    }
+
+    #[test]
+    fn random_password_is_eight_digits() {
+        for _ in 0..50 {
+            let password = random_password();
+            assert_eq!(password.len(), 8);
+            assert!(password.bytes().all(|b| b.is_ascii_digit()));
+        }
+    }
+
+    #[test]
+    fn corrupt_stored_profile_is_rejected_and_left_on_disk() {
+        let directory = scratch("corrupt");
+        let file = directory.join("registration.json");
+        std::fs::write(&file, b"not json").unwrap();
+        assert_eq!(load(&directory).unwrap_err(), ProfileError::InvalidStoredProfile);
+        assert_eq!(std::fs::read(&file).unwrap(), b"not json");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn empty_or_oversized_stored_profile_is_rejected() {
+        let directory = scratch("size");
+        let file = directory.join("registration.json");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(load(&directory).unwrap_err(), ProfileError::InvalidStoredProfile);
+        std::fs::write(&file, vec![b' '; MAXIMUM_PROFILE_BYTES as usize + 1]).unwrap();
+        assert_eq!(load(&directory).unwrap_err(), ProfileError::InvalidStoredProfile);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn stored_profile_with_bad_identity_or_password_is_rejected() {
+        let directory = scratch("fields");
+        let good = load(&directory).unwrap();
+        let file = directory.join("registration.json");
+
+        let mut bad = good.clone();
+        bad.password = "12ab5678".into();
+        write_profile(&file, &bad).unwrap();
+        assert_eq!(load(&directory).unwrap_err(), ProfileError::InvalidStoredProfile);
+
+        let mut bad = good.clone();
+        bad.device_identity = "abcdef".into();
+        write_profile(&file, &bad).unwrap();
+        assert_eq!(load(&directory).unwrap_err(), ProfileError::InvalidStoredProfile);
+
+        write_profile(&file, &good).unwrap();
+        assert_eq!(load(&directory).unwrap().device_identity, good.device_identity);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn storage_location_that_is_a_file_is_rejected() {
+        let directory = scratch("notdir");
+        let file = directory.join("occupied");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(load(&file).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     #[test]
     fn network_selection_prefers_primary_and_real_hardware() {
         let interfaces = vec![
