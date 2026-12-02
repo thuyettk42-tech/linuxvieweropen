@@ -405,6 +405,12 @@ impl MainWindow {
                 open_uri(Some(&this.window), &url);
             }
         });
+        let weak = Rc::downgrade(&this);
+        this.stack.connect_visible_child_name_notify(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.update_clipboard_foreground();
+            }
+        });
         this.build_session_page();
         this.wire(&copy_id, &copy_password, &new_password, &clear_history);
         this.refresh_viewer();
@@ -417,6 +423,17 @@ impl MainWindow {
     /// The session being set up or shown on the home page.
     pub fn viewer(&self) -> Rc<ViewerModel> {
         self.viewer.borrow().clone()
+    }
+
+    /// Only the session on screen receives text copied on this computer, so a
+    /// copy made while helping one customer never reaches another.
+    fn update_clipboard_foreground(&self) {
+        let visible = self.stack.visible_child_name();
+        let visible = visible.as_deref();
+        self.viewer().tools.set_foreground(visible == Some("session"));
+        for detached in self.detached.borrow().iter() {
+            detached.model.tools.set_foreground(visible == Some(detached.child_name.as_str()));
+        }
     }
 
     /// Sessions still running behind the current one.
@@ -469,6 +486,8 @@ impl MainWindow {
         self.bind_viewer(&fresh);
         self.build_session_page();
         self.stack.set_visible_child_name("home");
+        // Renaming the page does not notify, so recompute explicitly.
+        self.update_clipboard_foreground();
         self.refresh_viewer();
         self.refresh_sessions();
         self.id_entry.grab_focus();

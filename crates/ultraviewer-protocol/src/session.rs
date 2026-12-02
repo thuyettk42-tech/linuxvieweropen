@@ -314,6 +314,8 @@ pub fn connect(configuration: SessionConfiguration, partner_id: &str, password: 
         audio_enabled: false,
         relay_ping_started: None,
         peer_ping_started: None,
+        last_peer_message: None,
+        peer_echo_seen: false,
         heartbeat_ticks: 0,
         diagnostics: Diagnostics::default(),
     };
@@ -376,6 +378,11 @@ struct PendingRelayInitialization {
 const COMMAND_KEEPALIVE: Duration = Duration::from_secs(30);
 /// Decoded frames after which earlier screen failures no longer count.
 const GOOD_FRAMES_FORGIVING_SCREEN_FAILURES: u32 = 100;
+/// Heartbeats go out every 10 s; this many seconds without any message from a
+/// peer that does answer them means the network died without closing the
+/// socket (Wi-Fi drop, expired NAT entry). Ending with TimedOut lets the app
+/// reconnect instead of showing a frozen screen for the ~15 min TCP needs.
+const PEER_SILENCE: Duration = Duration::from_secs(45);
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -424,6 +431,11 @@ struct Actor {
     audio_enabled: bool,
     relay_ping_started: Option<Instant>,
     peer_ping_started: Option<Instant>,
+    /// When the remote computer last sent anything, over relay or LAN.
+    last_peer_message: Option<Instant>,
+    /// Whether the remote computer has answered a heartbeat; silence is only
+    /// treated as a dead link for peers known to answer.
+    peer_echo_seen: bool,
     heartbeat_ticks: u64,
     diagnostics: Diagnostics,
 }
@@ -669,7 +681,7 @@ impl Actor {
                         // Registering again with the token opens a new connection.
                         log::warn!("command connection closed while waiting for the captcha: {error:?}");
                     } else {
-                        self.finish(Some(error.map(SessionError::from).unwrap_or(SessionError::Closed))).await;
+                        self.finish(Some(error.map(SessionError::from).unwrap_or(SessionError::Transport(TransportError::Closed)))).await;
                     }
                 }
             },
@@ -713,7 +725,9 @@ impl Actor {
                         }
                     }
                     ReaderEvent::Closed(error) => {
-                        self.relay_ended(error.map(SessionError::from).unwrap_or(SessionError::Closed)).await;
+                        // End of stream without an end-session command from the partner
+                        // is a lost connection, which the app may retry.
+                        self.relay_ended(error.map(SessionError::from).unwrap_or(SessionError::Transport(TransportError::Closed))).await;
                     }
                 }
             }
@@ -1047,7 +1061,7 @@ impl Actor {
                 self.diagnostics.lan_direct_active = false;
                 self.diagnostics.lan_direct_fallbacks += 1;
                 if !self.relay_ready {
-                    return self.finish(Some(SessionError::Closed)).await;
+                    return self.finish(Some(SessionError::Transport(TransportError::Closed))).await;
                 }
                 // A failed selected direct channel needs a fresh relay Login/init,
                 // not plaintext retry or reuse of a partial direct frame cache.
@@ -1062,7 +1076,7 @@ impl Actor {
                 }
             } else {
                 if !self.relay_ready && self.relay_failed {
-                    return self.finish(Some(SessionError::Closed)).await;
+                    return self.finish(Some(SessionError::Transport(TransportError::Closed))).await;
                 }
                 // If direct Login retargeted the native host, restore its relay
                 // route without throwing away a still healthy relay renderer.
@@ -1211,6 +1225,7 @@ impl Actor {
             if self.phase == Phase::Closed {
                 return Ok(());
             }
+            self.last_peer_message = Some(Instant::now());
             let parts = match supplied_parts {
                 Some(parts) => parts,
                 None => multipart::decode(&payload)?,
@@ -1278,8 +1293,9 @@ impl Actor {
                 }
                 5 | 33 => {
                     if self.phase == Phase::Active && self.clipboard_allowed {
-                        if let Ok(text) = clipboard::decode_host_to_viewer(&parts) {
-                            self.emit(SessionEvent::Clipboard(text)).await?;
+                        match clipboard::decode_host_to_viewer(&parts) {
+                            Ok(text) => self.emit(SessionEvent::Clipboard(text)).await?,
+                            Err(error) => log::warn!("clipboard text from the remote computer could not be read ({error}): {}", chat::describe_parts(&parts)),
                         }
                     }
                 }
@@ -1341,6 +1357,7 @@ impl Actor {
                     }
                 }
                 20 => {
+                    self.peer_echo_seen = true;
                     if let Some(started) = self.peer_ping_started.take() {
                         self.diagnostics.peer_round_trip_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
                     }
@@ -1517,6 +1534,10 @@ impl Actor {
             return;
         }
         self.heartbeat_ticks += 1;
+        if self.peer_echo_seen && self.last_peer_message.is_some_and(|last| last.elapsed() > PEER_SILENCE) {
+            log::warn!("no message from the remote computer for {}s; treating the connection as lost", PEER_SILENCE.as_secs());
+            return self.finish(Some(SessionError::TimedOut)).await;
+        }
         // Preserve an available relay while direct is selected. A relay-only
         // heartbeat failure must not tear down an authenticated direct stream.
         if self.relay_ready {

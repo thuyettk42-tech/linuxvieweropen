@@ -170,6 +170,7 @@ fn mapping(code: u16) -> Option<Key> {
         59 => key(0x70, 0x3b), 60 => key(0x71, 0x3c), 61 => key(0x72, 0x3d), 62 => key(0x73, 0x3e),
         63 => key(0x74, 0x3f), 64 => key(0x75, 0x40), 65 => key(0x76, 0x41), 66 => key(0x77, 0x42),
         67 => key(0x78, 0x43), 68 => key(0x79, 0x44),
+        69 => key(0x90, 0x45), // num lock
         70 => key(0x91, 0x46), // scroll lock
         71 => text(0x67, 0x47), 72 => text(0x68, 0x48), 73 => text(0x69, 0x49),
         74 => text(0x6d, 0x4a), // keypad -
@@ -640,6 +641,33 @@ mod tests {
         assert_eq!(decode(&text), vec!["K1:e7:0000:7879", "K2:e7:0000:7879"]);
         let release = encoder.encode(&RemoteInput::ReleaseAll);
         assert_eq!(decode(&release), vec!["8|||514|||0|||2621471"]);
+    }
+
+    #[test]
+    fn support_keys_reach_windows() {
+        let mut encoder = RemoteInputEncoder::new(true);
+        let mut press = |code: u16| {
+            let down = encoder.encode(&RemoteInput::Key { code, characters: None, pressed: true, modifiers: Modifiers::empty() });
+            let up = encoder.encode(&RemoteInput::Key { code, characters: None, pressed: false, modifiers: Modifiers::empty() });
+            (decode(&down), decode(&up))
+        };
+        assert_eq!(press(69), (vec!["K1:90:0045:0".to_string()], vec!["K2:90:0045:0".to_string()])); // Num Lock
+        assert_eq!(press(59).0, vec!["K1:70:003b:0"]); // F1
+        assert_eq!(press(88).0, vec!["K1:7b:0058:0"]); // F12
+        assert_eq!(press(99).0, vec!["K1:2c:e037:0"]); // Print Screen
+        assert_eq!(press(107).0, vec!["K1:23:e04f:0"]); // End (also keypad End)
+        assert_eq!(press(111).0, vec!["K1:2e:e053:0"]); // Delete (also keypad Del)
+    }
+
+    #[test]
+    fn super_key_combination_sends_left_windows_key() {
+        let mut encoder = RemoteInputEncoder::new(true);
+        let win = encoder.encode(&RemoteInput::Modifiers(Modifiers::SUPER));
+        assert_eq!(decode(&win), vec!["K1:5b:e05b:0"]);
+        let r = encoder.encode(&RemoteInput::Key { code: 19, characters: Some("r".into()), pressed: true, modifiers: Modifiers::SUPER });
+        assert_eq!(decode(&r), vec!["K1:52:0013:0"]);
+        let release = encoder.encode(&RemoteInput::ReleaseAll);
+        assert_eq!(decode(&release), vec!["K2:52:0013:0", "K2:5b:e05b:0"]);
     }
 
     #[test]

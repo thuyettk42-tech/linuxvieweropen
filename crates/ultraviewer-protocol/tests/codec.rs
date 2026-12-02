@@ -488,6 +488,9 @@ fn clipboard_fixtures() {
     for prefix in ["33||||||", "33|||2||", "33|||+2|||", "33|||-2|||"] {
         assert!(clipboard::decode_normalized_viewer_to_host(prefix.as_bytes()).is_err());
     }
+    // A Windows BSTR may end with NUL; it is dropped, an inner NUL is not.
+    assert_eq!(clipboard::decode_host_to_viewer(&[vec![5], vec![0x68, 0, 0x69, 0, 0, 0]]).unwrap(), "hi");
+    assert!(clipboard::decode_host_to_viewer(&[vec![5], vec![0x68, 0, 0, 0, 0x69, 0]]).is_err());
     let empty = clipboard::viewer_to_host("", ViewerEncoding::Compressed).unwrap();
     assert_eq!(clipboard::decode_viewer_to_host(&empty.payload, empty.format_flag).unwrap(), "");
 }
@@ -735,6 +738,17 @@ fn rgb555_expansion_matches_windows_gdi() {
     let mut r = renderer(32, 1, 16);
     r.apply(&Parts { rectangles: vec![0, 0, 32, 1], pixels: raw, ..Default::default() }.message()).unwrap();
     assert_eq!(r.bitmap().bgr_pixels(), expected);
+}
+
+#[test]
+fn new_renderer_reports_the_whole_screen_changed_once() {
+    let mut r = renderer(32, 4, 16);
+    assert_eq!(r.take_damage(), Some((0, 0, 32, 4)));
+    assert_eq!(r.take_damage(), None);
+    // A frame applied before the first take still reports the whole screen.
+    let mut fresh = renderer(32, 1, 16);
+    fresh.apply(&Parts { rectangles: vec![0, 0, 32, 1], pixels: words(&[0; 32]), ..Default::default() }.message()).unwrap();
+    assert_eq!(fresh.take_damage(), Some((0, 0, 32, 1)));
 }
 
 #[test]

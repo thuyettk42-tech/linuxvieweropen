@@ -72,18 +72,30 @@ fn evdev_from_keyval(keyval: gdk::Key) -> Option<u16> {
         K::KP_Multiply => 55,
         K::KP_Subtract => 74,
         K::KP_Add => 78,
-        K::KP_Decimal | K::KP_Delete => 83,
+        K::KP_Decimal => 83,
         K::KP_Equal => 117,
-        K::KP_0 | K::KP_Insert => 82,
-        K::KP_1 | K::KP_End => 79,
-        K::KP_2 | K::KP_Down => 80,
-        K::KP_3 | K::KP_Page_Down => 81,
-        K::KP_4 | K::KP_Left => 75,
+        K::KP_0 => 82,
+        K::KP_1 => 79,
+        K::KP_2 => 80,
+        K::KP_3 => 81,
+        K::KP_4 => 75,
         K::KP_5 | K::KP_Begin => 76,
-        K::KP_6 | K::KP_Right => 77,
-        K::KP_7 | K::KP_Home => 71,
-        K::KP_8 | K::KP_Up => 72,
-        K::KP_9 | K::KP_Page_Up => 73,
+        K::KP_6 => 77,
+        K::KP_7 => 71,
+        K::KP_8 => 72,
+        K::KP_9 => 73,
+        // With Num Lock off the keypad navigates; send the navigation keys,
+        // not the digits, so End or Del does not type "1" or "." on Windows.
+        K::KP_Insert => 110,
+        K::KP_Delete => 111,
+        K::KP_End => 107,
+        K::KP_Down => 108,
+        K::KP_Page_Down => 109,
+        K::KP_Left => 105,
+        K::KP_Right => 106,
+        K::KP_Home => 102,
+        K::KP_Up => 103,
+        K::KP_Page_Up => 104,
         K::AudioMute => 113,
         K::AudioLowerVolume => 114,
         K::AudioRaiseVolume => 115,
@@ -465,7 +477,11 @@ impl RemoteScreen {
         if state.contains(gdk::ModifierType::ALT_MASK) {
             result.insert(Modifiers::ALT);
         }
-        if state.contains(gdk::ModifierType::SUPER_MASK) || state.contains(gdk::ModifierType::META_MASK) {
+        // On X11 Alt usually sits on the same modifier as Meta, so GDK reports
+        // Alt as ALT|META. Counting that META as Super turned Alt+Tab into
+        // Win+Alt+Tab on the remote PC; only a META without ALT means Super.
+        let meta_as_super = state.contains(gdk::ModifierType::META_MASK) && !state.contains(gdk::ModifierType::ALT_MASK);
+        if state.contains(gdk::ModifierType::SUPER_MASK) || meta_as_super {
             result.insert(Modifiers::SUPER);
         }
         if state.contains(gdk::ModifierType::LOCK_MASK) {

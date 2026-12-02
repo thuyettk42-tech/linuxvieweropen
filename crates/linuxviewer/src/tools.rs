@@ -1,7 +1,7 @@
 //! Per-session text tools: chat and opt-in clipboard sharing. Nothing is
 //! persisted. Existing clipboard contents are not sent when sharing starts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -65,11 +65,14 @@ pub struct SessionTools {
     state: RefCell<State>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
     pub share_by_default: Rc<dyn Fn() -> bool>,
+    /// Whether this session is the one on screen. Text copied on this
+    /// computer goes only to that session, not to every open customer.
+    foreground: Cell<bool>,
 }
 
 impl SessionTools {
     pub fn new(share_by_default: Rc<dyn Fn() -> bool>) -> Rc<Self> {
-        let tools = Rc::new(Self { state: RefCell::default(), listeners: RefCell::default(), share_by_default });
+        let tools = Rc::new(Self { state: RefCell::default(), listeners: RefCell::default(), share_by_default, foreground: Cell::new(true) });
         tools.state.borrow_mut().clipboard_status = tr("Clipboard sharing is off.");
         tools
     }
@@ -83,6 +86,14 @@ impl SessionTools {
         for listener in listeners {
             listener();
         }
+    }
+
+    pub fn set_foreground(&self, foreground: bool) {
+        self.foreground.set(foreground);
+    }
+
+    pub fn is_foreground(&self) -> bool {
+        self.foreground.get()
     }
 
     pub fn is_active(&self) -> bool {
@@ -347,7 +358,7 @@ impl SessionTools {
         let handler = clipboard.connect_changed(move |clipboard| {
             let Some(tools) = tools.upgrade() else { return };
             // Our own writes are local; only newly copied text is shared.
-            if clipboard.is_local() {
+            if clipboard.is_local() || !tools.is_foreground() {
                 return;
             }
             let current = {
@@ -386,7 +397,8 @@ impl SessionTools {
                 None => return,
             }
         };
-        let result = (backend.send_clipboard)(text.clone()).await;
+        // Windows apps (Notepad, cmd, many business apps) expect CRLF lines.
+        let result = (backend.send_clipboard)(windows_line_endings(&text)).await;
         let current = {
             let state = self.state.borrow();
             state.generation == generation && state.clipboard_generation == revision
@@ -404,6 +416,8 @@ impl SessionTools {
     }
 
     pub fn receive_clipboard(self: &Rc<Self>, text: String) {
+        // Text copied on Windows uses CRLF; a Linux terminal would show ^M.
+        let text = unix_line_endings(&text);
         {
             let mut state = self.state.borrow_mut();
             if !state.active || !state.clipboard_enabled || text.encode_utf16().count() > 524_288 {
@@ -457,5 +471,30 @@ fn append(messages: &mut Vec<ChatMessage>, text: String, outgoing: bool) {
     // Bound both transcript item count and text storage.
     while messages.len() > 200 || messages.iter().map(|m| m.text.len()).sum::<usize>() > 1_048_576 {
         messages.remove(0);
+    }
+}
+
+/// LF and lone CR become CRLF; existing CRLF pairs stay as they are.
+pub fn windows_line_endings(text: &str) -> String {
+    unix_line_endings(text).replace('\n', "\r\n")
+}
+
+/// CRLF and lone CR become LF.
+pub fn unix_line_endings(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+#[cfg(test)]
+mod line_ending_tests {
+    use super::*;
+
+    #[test]
+    fn line_endings_convert_both_ways() {
+        assert_eq!(windows_line_endings("Xin chào\nthế giới"), "Xin chào\r\nthế giới");
+        assert_eq!(windows_line_endings("a\r\nb\nc\rd"), "a\r\nb\r\nc\r\nd");
+        assert_eq!(unix_line_endings("Xin chào\r\nthế giới\r\n"), "Xin chào\nthế giới\n");
+        assert_eq!(unix_line_endings("no newline"), "no newline");
+        let text = "dòng 1\ndòng 2";
+        assert_eq!(unix_line_endings(&windows_line_endings(text)), text);
     }
 }

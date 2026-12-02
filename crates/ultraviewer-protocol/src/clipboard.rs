@@ -192,7 +192,11 @@ fn decode_utf16(data: &[u8], maximum_bytes: usize) -> Result<String, ClipboardEr
     if data.len() % 2 != 0 {
         return Err(ClipboardError::InvalidText);
     }
-    let units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let mut units: Vec<u16> = data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    // Windows BSTR text may end with a terminating NUL, as chat does.
+    while units.last() == Some(&0) {
+        units.pop();
+    }
     if units.contains(&0) {
         return Err(ClipboardError::InvalidText);
     }

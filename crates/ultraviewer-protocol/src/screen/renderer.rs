@@ -111,7 +111,9 @@ impl ModernScreenRenderer {
             cache_bytes: 0,
             decompressor,
             jpeg: None,
-            damage: None,
+            // A new surface replaces everything the viewer showed before, so
+            // its first frame must cover the whole screen.
+            damage: Some((0, 0, width, height)),
         })
     }
 

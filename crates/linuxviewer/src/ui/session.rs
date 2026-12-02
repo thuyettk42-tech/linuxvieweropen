@@ -22,6 +22,8 @@ pub struct SessionPage {
     peer_label: gtk::Label,
     control: gtk::Switch,
     updating: Cell<bool>,
+    /// Serial of the frame last given to the screen; a gap means skipped frames.
+    last_frame_serial: Cell<u64>,
     status_box: gtk::Box,
     status_label: gtk::Label,
     toolbar_revealer: gtk::Revealer,
@@ -231,6 +233,7 @@ impl SessionPage {
             peer_label,
             control,
             updating: Cell::new(false),
+            last_frame_serial: Cell::new(0),
             status_box,
             status_label,
             toolbar_revealer,
@@ -567,7 +570,12 @@ impl SessionPage {
         let bitmap = &frame.bitmap;
         let crop = self.model.selected_region().map(|(x, y, width, height)| Crop { x, y, width, height });
         self.screen.set_crop(crop);
-        self.screen.set_frame(bitmap.width, bitmap.height, bitmap.bgra.clone(), frame.damage);
+        // The frame channel keeps only the newest frame, so a skipped frame's
+        // changed region is lost. Upload the whole frame unless this one
+        // directly follows the frame already on screen.
+        let previous = self.last_frame_serial.replace(frame.serial);
+        let damage = if frame.serial == previous.wrapping_add(1) { frame.damage } else { None };
+        self.screen.set_frame(bitmap.width, bitmap.height, bitmap.bgra.clone(), damage);
         self.refresh_cursor();
     }
 
@@ -664,6 +672,9 @@ impl SessionPage {
                     }
                     drop(guard);
                     if !ok {
+                        // Returning Break removes this source; forget its id so
+                        // stop_recording does not remove it again (that panics).
+                        page.record_timer.borrow_mut().take();
                         glib::idle_add_local_once(move || page.stop_recording());
                         return glib::ControlFlow::Break;
                     }
