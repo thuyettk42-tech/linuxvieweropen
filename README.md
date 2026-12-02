@@ -137,8 +137,10 @@ cùng vị trí ô được lưu vào thư mục đó — chúng chứa nội du
 
 ## Giới hạn đã biết
 
-- Khi chia sẻ máy qua **uinput** hoặc **XTest**, ký tự Unicode do máy kia gửi dạng VK_PACKET (ví dụ tiếng Việt
-  gõ bằng Unikey) chỉ gõ được nếu là ASCII; gõ đầy đủ Unicode cần portal RemoteDesktop (GNOME, KDE).
+- Khi chia sẻ máy qua **uinput**, ký tự Unicode do máy kia gửi dạng VK_PACKET (ví dụ tiếng Việt gõ bằng Unikey)
+  chỉ gõ được nếu là ASCII; gõ đầy đủ Unicode cần portal RemoteDesktop (GNOME, KDE) hoặc phiên X11 (XTest).
+  Trên X11, ký tự được gõ qua một keycode trống tạm thời gán keysym tương ứng; nếu bàn phím không còn keycode
+  trống thì quay về chỉ gõ ASCII.
 
 ## Giấy phép
 

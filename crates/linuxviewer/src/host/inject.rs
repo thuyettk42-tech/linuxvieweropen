@@ -154,6 +154,17 @@ pub fn evdev_for_ascii(character: u16) -> Option<(u16, bool)> {
     })
 }
 
+/// X11 keysym for a Unicode character: Latin-1 keeps its own value, everything
+/// else uses the `0x01000000 | code point` form.
+pub fn keysym_for_char(character: char) -> u32 {
+    let code = character as u32;
+    if (0x20..0x7f).contains(&code) || (0xa0..0x100).contains(&code) {
+        code
+    } else {
+        0x0100_0000 | code
+    }
+}
+
 /// A low-level injection backend. Coordinates are in the shared frame's
 /// pixels; each backend maps them to its own space.
 pub trait InjectBackend: Send {
@@ -214,11 +225,7 @@ impl InjectBackend for PortalBackend {
         self.call(|remote, session, _| remote.notify_keyboard_keycode(session, i32::from(code), state, Default::default()))
     }
     fn unicode(&mut self, character: char) -> Result<bool, String> {
-        let keysym = if (0x20..0x7f).contains(&(character as u32)) || (0xa0..0x100).contains(&(character as u32)) {
-            character as i32
-        } else {
-            0x0100_0000 | character as i32
-        };
+        let keysym = keysym_for_char(character) as i32;
         self.call(|remote, session, _| remote.notify_keyboard_keysym(session, keysym, KeyState::Pressed, Default::default()))?;
         self.call(|remote, session, _| remote.notify_keyboard_keysym(session, keysym, KeyState::Released, Default::default()))?;
         Ok(true)
@@ -442,6 +449,10 @@ pub struct XTestBackend {
     root: u32,
     pub frame: (f64, f64),
     pub screen: (f64, f64),
+    /// An unused keycode that is temporarily bound to the character being
+    /// typed, and how many keysyms each keycode has.
+    scratch: Option<(u8, u8)>,
+    scratch_searched: bool,
 }
 
 impl XTestBackend {
@@ -454,7 +465,35 @@ impl XTestBackend {
         let root_screen = &connection.setup().roots[screen];
         let root = root_screen.root;
         let size = (f64::from(root_screen.width_in_pixels), f64::from(root_screen.height_in_pixels));
-        Ok(Self { connection, root, frame, screen: size })
+        Ok(Self { connection, root, frame, screen: size, scratch: None, scratch_searched: false })
+    }
+
+    /// Finds a keycode with no keysyms at all, which can safely carry any
+    /// character (the same approach xdotool uses).
+    fn find_scratch(&mut self) -> Option<(u8, u8)> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::ConnectionExt;
+        if self.scratch_searched {
+            return self.scratch;
+        }
+        self.scratch_searched = true;
+        let (min, max) = (self.connection.setup().min_keycode, self.connection.setup().max_keycode);
+        let mapping = self.connection.get_keyboard_mapping(min, max - min + 1).ok()?.reply().ok()?;
+        let per = mapping.keysyms_per_keycode;
+        if per == 0 {
+            return None;
+        }
+        let free = mapping.keysyms.chunks(per as usize).position(|syms| syms.iter().all(|s| *s == 0))?;
+        self.scratch = Some((min + free as u8, per));
+        self.scratch
+    }
+
+    fn bind_scratch(&self, keycode: u8, per: u8, keysym: u32) -> Result<(), String> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::ConnectionExt;
+        let keysyms = vec![keysym; per as usize];
+        self.connection.change_keyboard_mapping(1, keycode, per, &keysyms).map_err(|e| e.to_string())?;
+        self.connection.flush().map_err(|e| e.to_string())
     }
 
     fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Result<(), String> {
@@ -493,6 +532,23 @@ impl InjectBackend for XTestBackend {
     }
     fn key(&mut self, code: u16, pressed: bool) -> Result<(), String> {
         self.fake(if pressed { 2 } else { 3 }, (code + 8).min(255) as u8, 0, 0)
+    }
+    fn unicode(&mut self, character: char) -> Result<bool, String> {
+        let Some((keycode, per)) = self.find_scratch() else { return Ok(false) };
+        self.bind_scratch(keycode, per, keysym_for_char(character))?;
+        // Let applications see the mapping change before the key arrives.
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        self.fake(2, keycode, 0, 0)?;
+        self.fake(3, keycode, 0, 0)?;
+        Ok(true)
+    }
+}
+
+impl Drop for XTestBackend {
+    fn drop(&mut self) {
+        if let Some((keycode, per)) = self.scratch {
+            let _ = self.bind_scratch(keycode, per, 0);
+        }
     }
 }
 
@@ -656,6 +712,15 @@ mod tests {
             self.0.lock().unwrap().push(format!("key {code} {pressed}"));
             Ok(())
         }
+    }
+
+    #[test]
+    fn keysyms_for_characters() {
+        assert_eq!(keysym_for_char('a'), 0x61);
+        assert_eq!(keysym_for_char('é'), 0xe9);
+        assert_eq!(keysym_for_char('ệ'), 0x0100_1ec7);
+        assert_eq!(keysym_for_char('€'), 0x0100_20ac);
+        assert_eq!(keysym_for_char('\u{7f}'), 0x0100_007f);
     }
 
     #[test]
