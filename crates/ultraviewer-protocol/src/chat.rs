@@ -102,8 +102,25 @@ pub fn decode_viewer_parts(parts: &[Vec<u8>]) -> Result<Option<ChatEvent>, ChatE
         return Err(ChatError::TextTooLarge);
     }
     let text = strict_utf16le(bytes)?;
+    // Some senders end the BSTR with a terminating NUL.
+    let text = text.trim_end_matches('\0').to_string();
     validate(&text)?;
     Ok(Some(ChatEvent::Message(text)))
+}
+
+/// Sizes and the first bytes of each part, for diagnosing messages that could
+/// not be read. Shown only in logs on the person's own computer.
+pub fn describe_parts(parts: &[Vec<u8>]) -> String {
+    let items: Vec<String> = parts.iter().take(8).map(|part| format!("{}B[{}]", part.len(), hex_prefix(part))).collect();
+    format!("{} parts: {}", parts.len(), items.join(" "))
+}
+
+pub fn describe_payload(payload: &[u8]) -> String {
+    format!("{}B[{}]", payload.len(), hex_prefix(payload))
+}
+
+fn hex_prefix(bytes: &[u8]) -> String {
+    bytes.iter().take(24).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("")
 }
 
 fn validate(text: &str) -> Result<(), ChatError> {
@@ -124,4 +141,28 @@ pub(crate) fn strict_utf16le(bytes: &[u8]) -> Result<String, ChatError> {
     let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     // Unpaired surrogates are invalid; from_utf16 rejects them.
     String::from_utf16(&units).map_err(|_| ChatError::InvalidEncoding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trailing_nul_from_the_sender_is_ignored() {
+        let parts = [vec![12u8], utf16le("hi\0")];
+        assert_eq!(decode_viewer_parts(&parts).unwrap(), Some(ChatEvent::Message("hi".into())));
+    }
+
+    #[test]
+    fn interior_nul_is_still_rejected() {
+        let parts = [vec![12u8], utf16le("h\0i")];
+        assert!(decode_viewer_parts(&parts).is_err());
+    }
+
+    #[test]
+    fn describe_parts_lists_sizes_and_leading_bytes() {
+        let text = describe_parts(&[vec![12], vec![0x41, 0x00]]);
+        assert_eq!(text, "2 parts: 1B[0c] 2B[4100]");
+        assert_eq!(describe_payload(b"12|||x"), "6B[31327c7c7c78]");
+    }
 }

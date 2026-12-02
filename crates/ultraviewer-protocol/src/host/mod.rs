@@ -954,12 +954,16 @@ impl HostActor {
             return Ok(());
         }
         if self.peer_phase == PeerPhase::Streaming {
-            if let Ok(Some(event)) = chat::decode_host_payload(payload) {
-                match event {
-                    ChatEvent::Message(text) => self.emit(HostEvent::Chat { session, text }).await,
-                    ChatEvent::Typing(active) => self.emit(HostEvent::Typing { session, active }).await,
+            match chat::decode_host_payload(payload) {
+                Ok(Some(event)) => {
+                    match event {
+                        ChatEvent::Message(text) => self.emit(HostEvent::Chat { session, text }).await,
+                        ChatEvent::Typing(active) => self.emit(HostEvent::Typing { session, active }).await,
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                Ok(None) => {}
+                Err(error) => log::warn!("chat message from the viewer could not be read ({error}): {}", chat::describe_payload(payload)),
             }
         }
         if payload == b"17" && self.peer_phase == PeerPhase::Starting {

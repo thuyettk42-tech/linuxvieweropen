@@ -1288,8 +1288,11 @@ impl Actor {
                         match chat::decode_viewer_parts(&parts) {
                             Ok(Some(ChatEvent::Message(text))) => self.emit(SessionEvent::Chat(text)).await?,
                             Ok(Some(ChatEvent::Typing(typing))) => self.emit(SessionEvent::Typing(typing)).await?,
-                            _ => {}
+                            Ok(None) => log::debug!("chat command {command} ignored: {}", chat::describe_parts(&parts)),
+                            Err(error) => log::warn!("chat message from the remote computer could not be read ({error}): {}", chat::describe_parts(&parts)),
                         }
+                    } else {
+                        log::debug!("chat command {command} ignored before the session is active");
                     }
                 }
                 0 => self.consume_initialization(&parts, upgrading).await?,
@@ -1382,7 +1385,7 @@ impl Actor {
                         self.emit(SessionEvent::InputPermission(!self.remote_view_only)).await?;
                     }
                 }
-                _ => {}
+                _ => log::debug!("unhandled command {command}: {}", chat::describe_parts(&parts)),
             }
             Ok(())
         })
