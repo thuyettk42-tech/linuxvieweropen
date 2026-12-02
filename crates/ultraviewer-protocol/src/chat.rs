@@ -85,16 +85,15 @@ pub fn decode_viewer_parts(parts: &[Vec<u8>]) -> Result<Option<ChatEvent>, ChatE
     if ![12, 29, 30].contains(&command) {
         return Ok(None);
     }
-    if parts[0].len() != 1 {
+    if !is_command_header(&parts[0]) {
         return Err(ChatError::MalformedMessage);
     }
     if command != 12 {
-        if parts.len() != 1 {
-            return Err(ChatError::MalformedMessage);
-        }
+        // Extra parts after a typing flag carry nothing we use.
         return Ok(Some(ChatEvent::Typing(command == 29)));
     }
-    if parts.len() != 2 {
+    // The text is the second part; later parts, if any, are not used.
+    if parts.len() < 2 {
         return Err(ChatError::MalformedMessage);
     }
     let bytes = &parts[1];
@@ -106,6 +105,14 @@ pub fn decode_viewer_parts(parts: &[Vec<u8>]) -> Result<Option<ChatEvent>, ChatE
     let text = text.trim_end_matches('\0').to_string();
     validate(&text)?;
     Ok(Some(ChatEvent::Message(text)))
+}
+
+/// Accept the command part as one byte or as the same number widened to a
+/// little-endian Int16 or Int32 (upper bytes zero). Clipboard and cursor
+/// decoding already read only the first byte; requiring exactly one byte here
+/// is the suspected reason replies from the Windows host never showed up.
+fn is_command_header(part: &[u8]) -> bool {
+    matches!(part.len(), 1 | 2 | 4) && part[1..].iter().all(|&b| b == 0)
 }
 
 /// Sizes and the first bytes of each part, for diagnosing messages that could
@@ -157,6 +164,38 @@ mod tests {
     fn interior_nul_is_still_rejected() {
         let parts = [vec![12u8], utf16le("h\0i")];
         assert!(decode_viewer_parts(&parts).is_err());
+    }
+
+    #[test]
+    fn widened_command_header_is_accepted() {
+        let message = Some(ChatEvent::Message("xin chào".into()));
+        assert_eq!(decode_viewer_parts(&[vec![12, 0], utf16le("xin chào")]).unwrap(), message);
+        assert_eq!(decode_viewer_parts(&[vec![12, 0, 0, 0], utf16le("xin chào")]).unwrap(), message);
+        assert_eq!(decode_viewer_parts(&[vec![29, 0]]).unwrap(), Some(ChatEvent::Typing(true)));
+        assert_eq!(decode_viewer_parts(&[vec![30, 0, 0, 0]]).unwrap(), Some(ChatEvent::Typing(false)));
+    }
+
+    #[test]
+    fn extra_trailing_parts_are_ignored() {
+        let parts = [vec![12u8], utf16le("hi"), vec![]];
+        assert_eq!(decode_viewer_parts(&parts).unwrap(), Some(ChatEvent::Message("hi".into())));
+        assert_eq!(decode_viewer_parts(&[vec![29u8], vec![1]]).unwrap(), Some(ChatEvent::Typing(true)));
+    }
+
+    #[test]
+    fn header_with_nonzero_upper_bytes_or_odd_width_is_rejected() {
+        assert!(decode_viewer_parts(&[vec![12, 1], utf16le("hi")]).is_err());
+        assert!(decode_viewer_parts(&[vec![12, 0, 0], utf16le("hi")]).is_err());
+        assert!(decode_viewer_parts(&[vec![12, 0, 0, 0, 0, 0, 0, 0], utf16le("hi")]).is_err());
+        assert!(decode_viewer_parts(&[vec![12u8]]).is_err());
+    }
+
+    #[test]
+    fn single_byte_header_still_works() {
+        let parts = [vec![12u8], utf16le("hello")];
+        assert_eq!(decode_viewer_parts(&parts).unwrap(), Some(ChatEvent::Message("hello".into())));
+        assert_eq!(decode_viewer_parts(&[vec![30u8]]).unwrap(), Some(ChatEvent::Typing(false)));
+        assert_eq!(decode_viewer_parts(&[vec![7u8], vec![1]]).unwrap(), None);
     }
 
     #[test]
