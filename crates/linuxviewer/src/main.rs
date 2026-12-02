@@ -98,7 +98,11 @@ fn quit_gracefully(app: &adw::Application) {
     glib::spawn_future_local(async move {
         if let Some(main) = main {
             let (viewer, hosting) = main.models();
+            let others = main.detached_viewers();
             let shutdown = async {
+                for other in others {
+                    other.shutdown().await;
+                }
                 viewer.shutdown().await;
                 hosting.shutdown().await;
             };

@@ -210,6 +210,11 @@ impl ViewerModel {
         *self.command_port.borrow_mut() = Some(provider);
     }
 
+    /// Stops using the sharing registration for later (re)connections.
+    pub fn clear_command_port_provider(&self) {
+        *self.command_port.borrow_mut() = None;
+    }
+
     pub fn connect_changed(&self, listener: impl Fn(Change) + 'static) {
         self.listeners.borrow_mut().push(Rc::new(listener));
     }

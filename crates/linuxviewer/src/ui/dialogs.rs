@@ -96,7 +96,7 @@ pub fn present_preferences(parent: &Rc<MainWindow>) {
     });
     history.add(&remember);
     let clear = adw::ActionRow::builder().title(tr("Clear recent partners")).activatable(true).build();
-    let viewer = parent.viewer.clone();
+    let viewer = parent.viewer();
     clear.connect_activated(move |_| viewer.clear_recent());
     history.add(&clear);
     let forget = adw::ActionRow::builder().title(tr("Forget saved passwords")).activatable(true).build();

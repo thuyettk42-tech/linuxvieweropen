@@ -15,11 +15,15 @@ use super::widgets::{caption, card, error_label, field_label, set_error, wide_bu
 use crate::host::model::{input_support, HostPhase, HostingModel};
 use crate::i18n::{tr, trf};
 use crate::settings;
-use crate::viewer::model::{format_id, normalize_id, Change, Phase, ViewerModel};
+use crate::viewer::model::{format_id, normalize_id, Change, CommandPortProvider, Phase, ViewerModel};
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
-    pub(super) viewer: Rc<ViewerModel>,
+    /// The session being set up or shown; earlier connected sessions move to `detached`.
+    viewer: RefCell<Rc<ViewerModel>>,
+    /// Connected sessions that keep running while a new connection is made.
+    detached: RefCell<Vec<Detached>>,
+    detached_counter: Cell<u32>,
     hosting: Rc<HostingModel>,
     stack: gtk::Stack,
     toasts: adw::ToastOverlay,
@@ -38,6 +42,9 @@ pub struct MainWindow {
     connect_error: gtk::Label,
     credential_label: gtk::Label,
     connect_status: gtk::Label,
+    new_connection_button: gtk::Button,
+    sessions_group: gtk::Box,
+    sessions_list: gtk::ListBox,
     // Share card
     share_idle: gtk::Box,
     share_active: gtk::Box,
@@ -66,6 +73,13 @@ pub struct MainWindow {
     captcha_window: RefCell<Option<adw::Window>>,
     host_chat_split: adw::OverlaySplitView,
     host_chat_panel: Rc<ChatPanel>,
+}
+
+/// A session that was moved out of the way so another one can be started.
+struct Detached {
+    model: Rc<ViewerModel>,
+    page: Rc<SessionPage>,
+    child_name: String,
 }
 
 impl MainWindow {
@@ -151,8 +165,11 @@ impl MainWindow {
         let disconnect_button = wide_button("process-stop-symbolic", &tr("Disconnect"), "destructive-action");
         active_row.append(&open_button);
         active_row.append(&disconnect_button);
+        let new_connection_button = wide_button("list-add-symbolic", &tr("New connection"), "flat");
+        new_connection_button.set_visible(false);
         footer.append(&connect_button);
         footer.append(&active_row);
+        footer.append(&new_connection_button);
         let connect_status = caption(&tr("Turn on Control in the session toolbar to use the keyboard and mouse."));
         footer.append(&connect_status);
 
@@ -266,6 +283,18 @@ impl MainWindow {
         recent_list.set_selection_mode(gtk::SelectionMode::None);
         recent_group.append(&recent_list);
 
+        let sessions_group = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let sessions_title = gtk::Label::new(Some(&tr("Other open sessions")));
+        sessions_title.add_css_class("title-4");
+        sessions_title.set_xalign(0.0);
+        sessions_group.append(&sessions_title);
+        sessions_group.append(&caption(&tr("These sessions keep running in the background.")));
+        let sessions_list = gtk::ListBox::new();
+        sessions_list.add_css_class("boxed-list");
+        sessions_list.set_selection_mode(gtk::SelectionMode::None);
+        sessions_group.append(&sessions_list);
+        sessions_group.set_visible(false);
+
         let page = gtk::Box::new(gtk::Orientation::Vertical, 18);
         page.set_valign(gtk::Align::Start);
         page.set_margin_top(24);
@@ -282,6 +311,7 @@ impl MainWindow {
         subheading.set_wrap(true);
         page.append(&subheading);
         page.append(&cards);
+        page.append(&sessions_group);
         page.append(&recent_group);
         let clamp = adw::Clamp::builder().maximum_size(980).tightening_threshold(600).child(&page).build();
         let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).vexpand(true).build();
@@ -320,7 +350,9 @@ impl MainWindow {
 
         let this = Rc::new(Self {
             window,
-            viewer,
+            viewer: RefCell::new(viewer),
+            detached: RefCell::new(Vec::new()),
+            detached_counter: Cell::new(0),
             hosting,
             stack,
             toasts,
@@ -338,6 +370,9 @@ impl MainWindow {
             connect_error,
             credential_label,
             connect_status,
+            new_connection_button,
+            sessions_group,
+            sessions_list,
             share_idle,
             share_active,
             share_id,
@@ -379,6 +414,132 @@ impl MainWindow {
         this
     }
 
+    /// The session being set up or shown on the home page.
+    pub fn viewer(&self) -> Rc<ViewerModel> {
+        self.viewer.borrow().clone()
+    }
+
+    /// Sessions still running behind the current one.
+    pub fn detached_viewers(&self) -> Vec<Rc<ViewerModel>> {
+        self.detached.borrow().iter().map(|d| d.model.clone()).collect()
+    }
+
+    fn command_port_provider(self: &Rc<Self>) -> CommandPortProvider {
+        let hosting = Rc::downgrade(&self.hosting);
+        Rc::new(move || hosting.upgrade().and_then(|h| h.command_port()))
+    }
+
+    /// Refreshes the home page when `model` changes: the current session
+    /// drives the connect card, the others only appear in the session list.
+    fn bind_viewer(self: &Rc<Self>, model: &Rc<ViewerModel>) {
+        let weak = Rc::downgrade(self);
+        let model_weak = Rc::downgrade(model);
+        model.connect_changed(move |change| {
+            if change != Change::State {
+                return;
+            }
+            let (Some(this), Some(model)) = (weak.upgrade(), model_weak.upgrade()) else { return };
+            if Rc::ptr_eq(&model, &this.viewer()) {
+                this.refresh_viewer();
+            } else {
+                this.detached_changed(&model);
+            }
+        });
+    }
+
+    /// Moves the connected session out of the way (it keeps running) so a
+    /// new connection can be made from the home page.
+    fn detach_current(self: &Rc<Self>) {
+        let old = self.viewer();
+        if old.phase() != Phase::Connected {
+            return;
+        }
+        let Some(page) = self.session.borrow_mut().take() else { return };
+        old.release_remote_input();
+        old.clear_command_port_provider();
+        let number = self.detached_counter.get() + 1;
+        self.detached_counter.set(number);
+        let child_name = format!("session-{number}");
+        self.stack.page(&page.root).set_property("name", child_name.as_str());
+        self.detached.borrow_mut().push(Detached { model: old, page, child_name });
+
+        let fresh = ViewerModel::new();
+        fresh.set_command_port_provider(self.command_port_provider());
+        *self.viewer.borrow_mut() = fresh.clone();
+        self.bind_viewer(&fresh);
+        self.build_session_page();
+        self.stack.set_visible_child_name("home");
+        self.refresh_viewer();
+        self.refresh_sessions();
+        self.id_entry.grab_focus();
+    }
+
+    /// A session that is no longer the current one changed state.
+    fn detached_changed(self: &Rc<Self>, model: &Rc<ViewerModel>) {
+        if !matches!(model.phase(), Phase::Disconnected | Phase::Idle) {
+            self.refresh_sessions();
+            return;
+        }
+        // Remove the page after the model has finished notifying it.
+        let this = self.clone();
+        let model = model.clone();
+        glib::idle_add_local_once(move || {
+            let removed = {
+                let mut detached = this.detached.borrow_mut();
+                detached.iter().position(|d| Rc::ptr_eq(&d.model, &model)).map(|index| detached.remove(index))
+            };
+            let Some(entry) = removed else { return };
+            if this.stack.visible_child_name().as_deref() == Some(entry.child_name.as_str()) {
+                this.stack.set_visible_child_name("home");
+                if this.window.is_fullscreen() {
+                    this.window.unfullscreen();
+                }
+            }
+            this.stack.remove(&entry.page.root);
+            let mut text = format!("{}: {}", format_id(&model.partner_id()), model.status());
+            if let Some(error) = model.error() {
+                text.push(' ');
+                text.push_str(&error);
+            }
+            this.toast(&text);
+            this.refresh_sessions();
+        });
+    }
+
+    fn refresh_sessions(self: &Rc<Self>) {
+        while let Some(child) = self.sessions_list.first_child() {
+            self.sessions_list.remove(&child);
+        }
+        let entries: Vec<(Rc<ViewerModel>, String)> = self.detached.borrow().iter().map(|d| (d.model.clone(), d.child_name.clone())).collect();
+        self.sessions_group.set_visible(!entries.is_empty());
+        for (model, child_name) in entries {
+            let row = adw::ActionRow::new();
+            row.set_title(&model.info().map(|i| i.title()).unwrap_or_else(|| format_id(&model.partner_id())));
+            row.set_subtitle(&model.status());
+            let icon = gtk::Image::from_icon_name("computer-symbolic");
+            icon.set_pixel_size(24);
+            icon.add_css_class("card-badge");
+            icon.add_css_class("accent-blue");
+            row.add_prefix(&icon);
+            let open = gtk::Button::with_label(&tr("Open"));
+            open.add_css_class("flat");
+            open.set_valign(gtk::Align::Center);
+            let close = gtk::Button::with_label(&tr("Disconnect"));
+            close.add_css_class("flat");
+            close.set_valign(gtk::Align::Center);
+            row.add_suffix(&open);
+            row.add_suffix(&close);
+            let weak = Rc::downgrade(self);
+            open.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.stack.set_visible_child_name(&child_name);
+                }
+            });
+            close.connect_clicked(move |_| model.disconnect());
+            self.sessions_list.append(&row);
+        }
+    }
+
     pub fn toast(&self, text: &str) {
         let toast = adw::Toast::new(text);
         toast.set_timeout(4);
@@ -386,10 +547,12 @@ impl MainWindow {
     }
 
     fn build_session_page(self: &Rc<Self>) {
+        let model = self.viewer();
         let weak = Rc::downgrade(self);
+        let home_model = model.clone();
         let on_home: Rc<dyn Fn()> = Rc::new(move || {
+            home_model.release_remote_input();
             if let Some(this) = weak.upgrade() {
-                this.viewer.release_remote_input();
                 this.stack.set_visible_child_name("home");
             }
         });
@@ -400,12 +563,13 @@ impl MainWindow {
             }
         });
         let weak = Rc::downgrade(self);
+        let switch_model = model.clone();
         let on_switch_sides: Rc<dyn Fn()> = Rc::new(move || {
             if let Some(this) = weak.upgrade() {
-                this.request_side_switch();
+                this.request_side_switch(&switch_model);
             }
         });
-        let page = SessionPage::new(self.viewer.clone(), on_home, toast, on_switch_sides);
+        let page = SessionPage::new(model, on_home, toast, on_switch_sides);
         self.stack.add_named(&page.root, Some("session"));
         let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 1100.0, adw::LengthUnit::Sp));
         for label in &page.compact_labels {
@@ -417,25 +581,26 @@ impl MainWindow {
 
     /// Starts sharing if needed, then sends this computer's ID and password
     /// to the connected peer so it can connect back (UltraViewer command 54).
-    fn request_side_switch(self: &Rc<Self>) {
-        if self.viewer.phase() != Phase::Connected {
+    fn request_side_switch(self: &Rc<Self>, model: &Rc<ViewerModel>) {
+        if model.phase() != Phase::Connected {
             return;
         }
-        let peer = self.viewer.info().map(|i| i.partner_id);
+        let model = model.clone();
+        let peer = model.info().map(|i| i.partner_id);
         if !self.hosting.is_running() {
             self.hosting.start();
         }
         let this = self.clone();
         glib::spawn_future_local(async move {
             for _ in 0..120 {
-                if this.viewer.phase() != Phase::Connected || this.viewer.info().map(|i| i.partner_id) != peer {
+                if model.phase() != Phase::Connected || model.info().map(|i| i.partner_id) != peer {
                     return;
                 }
                 if let Some(id) = this.hosting.identifier() {
                     let password = this.hosting.password();
                     if !password.is_empty() {
                         if let Ok(message) = ultraviewer_protocol::RemoteControlCommands::side_switch(&id, &password) {
-                            this.viewer.send_commands(vec![message], false);
+                            model.send_commands(vec![message], false);
                         }
                         return;
                     }
@@ -451,6 +616,9 @@ impl MainWindow {
     pub fn apply_settings(self: &Rc<Self>) {
         if let Some(page) = self.session.borrow().as_ref() {
             page.apply_settings();
+        }
+        for detached in self.detached.borrow().iter() {
+            detached.page.apply_settings();
         }
         self.refresh_recent();
     }
@@ -473,10 +641,10 @@ impl MainWindow {
     }
 
     fn connect(self: &Rc<Self>) {
-        self.viewer.set_partner_id(&self.id_entry.text());
-        self.viewer.set_password(&self.password_entry.text());
+        self.viewer().set_partner_id(&self.id_entry.text());
+        self.viewer().set_password(&self.password_entry.text());
         let size = self.local_screen_size();
-        self.viewer.connect(size);
+        self.viewer().connect(size);
         // The model has taken the password; clear the field without echoing.
         self.updating.set(true);
         self.password_entry.set_text("");
@@ -488,8 +656,8 @@ impl MainWindow {
         self.id_entry.connect_changed(move |entry| {
             if let Some(this) = weak.upgrade() {
                 if !this.updating.get() {
-                    this.viewer.set_partner_id(&entry.text());
-                    this.viewer.clear_error();
+                    this.viewer().set_partner_id(&entry.text());
+                    this.viewer().clear_error();
                 }
             }
         });
@@ -503,7 +671,7 @@ impl MainWindow {
         self.password_entry.connect_changed(move |entry| {
             if let Some(this) = weak.upgrade() {
                 if !this.updating.get() {
-                    this.viewer.set_password(&entry.text());
+                    this.viewer().set_password(&entry.text());
                 }
             }
         });
@@ -525,21 +693,24 @@ impl MainWindow {
                 this.stack.set_visible_child_name("session");
             }
         });
-        let viewer = self.viewer.clone();
-        self.disconnect_button.connect_clicked(move |_| viewer.disconnect());
+        let weak = Rc::downgrade(self);
+        self.disconnect_button.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.viewer().disconnect();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.new_connection_button.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.detach_current();
+            }
+        });
         self.remember.connect_toggled(|check| {
             let active = check.is_active();
             settings::update(|s| s.remember_password = active);
         });
 
-        let weak = Rc::downgrade(self);
-        self.viewer.connect_changed(move |change| {
-            if let Some(this) = weak.upgrade() {
-                if change == Change::State {
-                    this.refresh_viewer();
-                }
-            }
-        });
+        self.bind_viewer(&self.viewer());
 
         // Sharing.
         let weak = Rc::downgrade(self);
@@ -587,7 +758,7 @@ impl MainWindow {
             if let Some(this) = weak.upgrade() {
                 this.host_chat_split.set_show_sidebar(toggle.is_active());
                 if toggle.is_active() {
-                    this.viewer.release_remote_input();
+                    this.viewer().release_remote_input();
                     this.hosting.tools.mark_read();
                     this.host_chat_panel.focus_entry();
                 }
@@ -610,16 +781,19 @@ impl MainWindow {
         let weak = Rc::downgrade(self);
         *self.hosting.on_side_switch.borrow_mut() = Some(Rc::new(move |id, password| {
             let Some(this) = weak.upgrade() else { return };
-            this.viewer.disconnect();
-            this.viewer.set_partner_id(&id);
-            this.viewer.set_password(&password);
+            this.viewer().disconnect();
+            this.viewer().set_partner_id(&id);
+            this.viewer().set_password(&password);
             let size = this.local_screen_size();
-            this.viewer.connect(size);
+            this.viewer().connect(size);
         }));
-        let viewer = self.viewer.clone();
-        clear_history.connect_clicked(move |_| viewer.clear_recent());
-        let hosting = Rc::downgrade(&self.hosting);
-        self.viewer.set_command_port_provider(Rc::new(move || hosting.upgrade().and_then(|h| h.command_port())));
+        let weak = Rc::downgrade(self);
+        clear_history.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.viewer().clear_recent();
+            }
+        });
+        self.viewer().set_command_port_provider(self.command_port_provider());
 
         // Host indicator menu actions.
         let actions = gio::SimpleActionGroup::new();
@@ -646,7 +820,7 @@ impl MainWindow {
         self.window.connect_is_active_notify(move |window| {
             if let Some(this) = weak.upgrade() {
                 if !window.is_active() {
-                    this.viewer.release_remote_input();
+                    this.viewer().release_remote_input();
                 }
             }
         });
@@ -666,33 +840,34 @@ impl MainWindow {
     fn refresh_viewer(self: &Rc<Self>) {
         self.refresh_captcha();
         self.updating.set(true);
-        let phase = self.viewer.phase();
-        let active = self.viewer.is_session_active();
-        let id = self.viewer.partner_id();
+        let phase = self.viewer().phase();
+        let active = self.viewer().is_session_active();
+        let id = self.viewer().partner_id();
         if !active && normalize_id(&self.id_entry.text()) != id {
             self.id_entry.set_text(&id);
         }
-        if !active && self.password_entry.text() != self.viewer.password() {
-            self.password_entry.set_text(&self.viewer.password());
+        if !active && self.password_entry.text() != self.viewer().password() {
+            self.password_entry.set_text(&self.viewer().password());
         }
         self.id_entry.set_visible(!active);
         self.id_display.set_visible(active);
-        self.id_display.set_text(&format_id(&self.viewer.info().map(|i| i.partner_id).unwrap_or(id)));
+        self.id_display.set_text(&format_id(&self.viewer().info().map(|i| i.partner_id).unwrap_or(id)));
         self.password_entry.set_visible(!active);
         self.password_display.set_visible(active);
         self.connect_button.set_visible(!active);
         self.open_button.set_visible(active);
         self.disconnect_button.set_visible(active);
+        self.new_connection_button.set_visible(phase == Phase::Connected);
         self.open_button.set_sensitive(phase == Phase::Connected || phase == Phase::Connecting);
-        set_error(&self.connect_error, self.viewer.error());
-        match self.viewer.credential_message() {
+        set_error(&self.connect_error, self.viewer().error());
+        match self.viewer().credential_message() {
             Some(message) => {
                 self.credential_label.set_text(&message);
                 self.credential_label.set_visible(true);
             }
             None => self.credential_label.set_visible(false),
         }
-        self.connect_status.set_text(&if active { self.viewer.status() } else { tr("Turn on Control in the session toolbar to use the keyboard and mouse.") });
+        self.connect_status.set_text(&if active { self.viewer().status() } else { tr("Turn on Control in the session toolbar to use the keyboard and mouse.") });
         // Show the session when a connection starts; return home when it ends.
         match phase {
             Phase::Connecting => {
@@ -718,7 +893,7 @@ impl MainWindow {
         while let Some(child) = self.recent_list.first_child() {
             self.recent_list.remove(&child);
         }
-        let recent = self.viewer.recent_partners();
+        let recent = self.viewer().recent_partners();
         self.recent_group.set_visible(!recent.is_empty() && settings::get().remember_partners);
         for id in recent {
             let row = adw::ActionRow::new();
@@ -744,12 +919,16 @@ impl MainWindow {
             let chosen = id.clone();
             select.connect_clicked(move |_| {
                 if let Some(this) = weak.upgrade() {
-                    this.viewer.select_recent(&chosen);
+                    this.viewer().select_recent(&chosen);
                     this.password_entry.grab_focus();
                 }
             });
-            let viewer = self.viewer.clone();
-            remove.connect_clicked(move |_| viewer.remove_recent(&id));
+            let weak = Rc::downgrade(self);
+            remove.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.viewer().remove_recent(&id);
+                }
+            });
             self.recent_list.append(&row);
         }
     }
@@ -765,7 +944,7 @@ impl MainWindow {
         if self.captcha_window.borrow().is_some() {
             return;
         }
-        let (sharing, challenge) = match (self.hosting.captcha(), self.viewer.captcha()) {
+        let (sharing, challenge) = match (self.hosting.captcha(), self.viewer().captcha()) {
             (Some(challenge), _) => (true, challenge),
             (None, Some(challenge)) => (false, challenge),
             (None, None) => return,
@@ -776,7 +955,7 @@ impl MainWindow {
             if sharing {
                 this.hosting.solve_captcha(token);
             } else {
-                this.viewer.solve_captcha(token);
+                this.viewer().solve_captcha(token);
             }
         });
         let weak = Rc::downgrade(self);
@@ -787,7 +966,7 @@ impl MainWindow {
                 if sharing {
                     this.hosting.dismiss_captcha();
                 } else {
-                    this.viewer.dismiss_captcha();
+                    this.viewer().dismiss_captcha();
                 }
                 // Show a challenge that is still waiting, if any.
                 let next = this.clone();
@@ -958,7 +1137,7 @@ impl MainWindow {
     }
 
     pub fn models(&self) -> (Rc<ViewerModel>, Rc<HostingModel>) {
-        (self.viewer.clone(), self.hosting.clone())
+        (self.viewer(), self.hosting.clone())
     }
 
     /// Reveals the banner above the home page that links to `release`.
