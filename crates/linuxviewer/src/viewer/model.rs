@@ -90,7 +90,6 @@ struct State {
     encoder: Option<Arc<Mutex<RemoteInputEncoder>>>,
     allows_input: Arc<AtomicBool>,
     supports_binary_keyboard: bool,
-    recent: Vec<String>,
     reconnect: Option<Reconnect>,
 }
 
@@ -167,7 +166,6 @@ pub fn error_text(error: &SessionError) -> String {
 impl ViewerModel {
     pub fn new() -> Rc<Self> {
         let settings = settings::get();
-        let recent = if settings.remember_partners { settings.recent_partners.clone() } else { Vec::new() };
         Rc::new(Self {
             state: RefCell::new(State {
                 phase: Phase::Idle,
@@ -194,7 +192,6 @@ impl ViewerModel {
                 encoder: None,
                 allows_input: Arc::new(AtomicBool::new(false)),
                 supports_binary_keyboard: true,
-                recent,
                 reconnect: None,
             }),
             listeners: RefCell::default(),
@@ -277,7 +274,8 @@ impl ViewerModel {
         self.state.borrow().frame.clone()
     }
     pub fn recent_partners(&self) -> Vec<String> {
-        self.state.borrow().recent.clone()
+        let settings = settings::get();
+        if settings.remember_partners { settings.recent_partners } else { Vec::new() }
     }
     pub fn cursor_snapshot(&self) -> CursorSnapshot {
         self.cursor.borrow().snapshot().clone()
@@ -396,15 +394,15 @@ impl ViewerModel {
         self.notify(Change::State);
     }
 
+    // History lives in settings and is shared by every open session; each
+    // change edits the saved list so a background session's copy can never
+    // overwrite a newer one.
     pub fn remove_recent(&self, id: &str) {
-        self.state.borrow_mut().recent.retain(|r| r != id);
-        let recent = self.recent_partners();
-        settings::update(|s| s.recent_partners = recent);
+        settings::update(|s| s.recent_partners.retain(|r| r != id));
         self.notify(Change::State);
     }
 
     pub fn clear_recent(&self) {
-        self.state.borrow_mut().recent.clear();
         settings::update(|s| s.recent_partners.clear());
         self.notify(Change::State);
     }
@@ -413,14 +411,11 @@ impl ViewerModel {
         if !settings::get().remember_partners {
             return;
         }
-        let recent = {
-            let mut state = self.state.borrow_mut();
-            state.recent.retain(|r| r != id);
-            state.recent.insert(0, id.to_string());
-            state.recent.truncate(10);
-            state.recent.clone()
-        };
-        settings::update(|s| s.recent_partners = recent);
+        settings::update(|s| {
+            s.recent_partners.retain(|r| r != id);
+            s.recent_partners.insert(0, id.to_string());
+            s.recent_partners.truncate(10);
+        });
     }
 
     // ------------------------------------------------------------ connection

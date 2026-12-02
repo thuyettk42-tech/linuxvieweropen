@@ -48,6 +48,9 @@ struct State {
     peer_typing: bool,
     peer_typing_timer: Option<glib::SourceId>,
     typing_timer: Option<glib::SourceId>,
+    /// Bumped on every draft change; a delayed "stopped typing" is sent only
+    /// if no newer change happened, so the indicator does not flicker.
+    typing_revision: u64,
     clipboard_enabled: bool,
     updating_clipboard: bool,
     clipboard_status: String,
@@ -265,13 +268,14 @@ impl SessionTools {
 
     /// Debounced typing indicator for the local draft.
     pub fn draft_changed(self: &Rc<Self>, draft_empty: bool) {
-        let (backend, generation) = {
+        let (backend, generation, revision) = {
             let mut state = self.state.borrow_mut();
             if let Some(timer) = state.typing_timer.take() {
                 timer.remove();
             }
+            state.typing_revision += 1;
             match (&state.backend, state.active) {
-                (Some(backend), true) => (backend.clone(), state.generation),
+                (Some(backend), true) => (backend.clone(), state.generation, state.typing_revision),
                 _ => return,
             }
         };
@@ -288,7 +292,11 @@ impl SessionTools {
                 let _ = send(typing).await;
                 if typing {
                     glib::timeout_future(Duration::from_secs(2)).await;
-                    if tools.state.borrow().generation == generation {
+                    let current = {
+                        let state = tools.state.borrow();
+                        state.generation == generation && state.typing_revision == revision
+                    };
+                    if current {
                         let _ = send(false).await;
                     }
                 }

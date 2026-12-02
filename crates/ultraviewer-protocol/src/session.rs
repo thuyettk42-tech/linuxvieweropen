@@ -843,7 +843,12 @@ impl Actor {
                 let inbox = self.inbox.clone();
                 let correlation = self.correlation;
                 tokio::spawn(async move {
-                    let result = port.lookup(plaintext, correlation).await.map_err(|_| SessionError::NotConnected);
+                    let result = port.lookup(plaintext, correlation).await.map_err(|error| {
+                        // The sharing side's command connection may itself be
+                        // reconnecting after the same network drop: retryable.
+                        log::warn!("lookup through the shared command connection failed: {error}");
+                        SessionError::Transport(TransportError::NotOpen)
+                    });
                     let _ = inbox.send(Inbox::SharedLookup(result)).await;
                 });
             }
@@ -1273,14 +1278,29 @@ impl Actor {
                     let Ok(message) = ComputerAudioMessage::decode(&parts) else { return Ok(()) };
                     match message {
                         ComputerAudioMessage::Encoded(encoded) => {
+                            // Audio is optional: a decoder failure drops the sound,
+                            // never the remote-control session.
                             if self.audio_decoder.is_none() {
-                                self.audio_decoder = Some(G722Decoder::new()?);
+                                match G722Decoder::new() {
+                                    Ok(decoder) => self.audio_decoder = Some(decoder),
+                                    Err(error) => {
+                                        log::warn!("computer audio decoder unavailable: {error}");
+                                        return Ok(());
+                                    }
+                                }
                             }
                             // Preserve the predictor state while paused once initialized.
                             if let Some(decoder) = self.audio_decoder.as_mut() {
-                                let pcm = decoder.decode(&encoded)?;
-                                if self.audio_enabled {
-                                    self.emit(SessionEvent::ComputerAudio(pcm)).await?;
+                                match decoder.decode(&encoded) {
+                                    Ok(pcm) => {
+                                        if self.audio_enabled {
+                                            self.emit(SessionEvent::ComputerAudio(pcm)).await?;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        log::warn!("computer audio packet could not be decoded: {error}");
+                                        self.audio_decoder = None;
+                                    }
                                 }
                             }
                         }
@@ -1388,15 +1408,20 @@ impl Actor {
                 48 => {
                     if self.phase == Phase::Active {
                         if let Some(renderer) = self.renderer.as_mut() {
-                            renderer.set_tile_size(&parts)?;
-                            log::info!("screen tile size {}", renderer.tile_size());
+                            match renderer.set_tile_size(&parts) {
+                                Ok(()) => log::info!("screen tile size {}", renderer.tile_size()),
+                                Err(error) => log::warn!("screen tile size message ignored ({error}): {}", chat::describe_parts(&parts)),
+                            }
                         }
                     } else {
                         log::warn!("screen tile size {:?} ignored outside an active session", parts.get(1).and_then(|p| p.first()));
                     }
                 }
                 49 => {
-                    let value = *parts.get(1).and_then(|p| p.first()).ok_or(SessionError::MalformedInitialization)?;
+                    let Some(&value) = parts.get(1).and_then(|p| p.first()) else {
+                        log::warn!("view-only message ignored: {}", chat::describe_parts(&parts));
+                        return Ok(());
+                    };
                     self.remote_view_only = value != 0;
                     if self.phase == Phase::Active {
                         self.emit(SessionEvent::InputPermission(!self.remote_view_only)).await?;

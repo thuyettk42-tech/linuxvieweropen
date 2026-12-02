@@ -125,16 +125,27 @@ pub fn update(change: impl FnOnce(&mut Settings)) {
     SETTINGS.with(|s| {
         let mut settings = s.borrow_mut();
         change(&mut settings);
-        let directory = config_directory();
-        if std::fs::create_dir_all(&directory).is_ok() {
-            if let Ok(bytes) = serde_json::to_vec_pretty(&*settings) {
-                let temporary = directory.join("settings.json.tmp");
-                if std::fs::write(&temporary, bytes).is_ok() {
-                    let _ = std::fs::rename(&temporary, settings_path());
-                }
-            }
+        if let Err(error) = save(&settings) {
+            log::warn!("settings could not be saved: {error}");
         }
     });
+}
+
+/// Writes owner-only (0600 in a 0700 directory): the file holds customer IDs
+/// and the screen-sharing restore token. Replaced atomically by rename.
+fn save(settings: &Settings) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let directory = config_directory();
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&directory)?;
+    let bytes = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    let temporary = directory.join("settings.json.tmp");
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
+    // An existing temporary file keeps its old mode; tighten it explicitly.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(&bytes)?;
+    drop(file);
+    std::fs::rename(&temporary, settings_path())
 }
 
 #[cfg(test)]

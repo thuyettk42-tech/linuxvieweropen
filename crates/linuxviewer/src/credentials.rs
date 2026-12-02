@@ -17,7 +17,7 @@ impl std::fmt::Display for CredentialError {
 }
 
 fn error(e: secret_service::Error) -> CredentialError {
-    CredentialError(format!("The keyring is unavailable ({e})."))
+    CredentialError(crate::i18n::trf("The keyring is unavailable ({}).", &[&e.to_string()]))
 }
 
 fn valid_id(id: &str) -> bool {

@@ -129,6 +129,12 @@ static VIETNAMESE: &[(&str, &str)] = &[
     ("About LinuxViewer", "Giới thiệu LinuxViewer"),
     ("Keyboard shortcuts", "Phím tắt"),
     ("Quit", "Thoát"),
+    ("Quit LinuxViewer?", "Thoát LinuxViewer?"),
+    ("This ends {} open remote session(s).", "Thao tác này sẽ kết thúc {} phiên điều khiển đang mở."),
+    ("The keyring is unavailable ({}).", "Không dùng được kho khóa của hệ thống ({})."),
+    ("ffmpeg could not receive video frames.", "ffmpeg không nhận được khung hình video."),
+    ("ffmpeg stopped with an error ({}).", "ffmpeg dừng do lỗi ({})."),
+    ("ffmpeg did not start.", "ffmpeg không khởi động được."),
     // Sharing permissions (Linux)
     ("Sharing on Linux", "Chia sẻ trên Linux"),
     ("Screen capture", "Chụp màn hình"),

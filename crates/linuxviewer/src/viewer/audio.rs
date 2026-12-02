@@ -2,7 +2,9 @@
 //! through PulseAudio/PipeWire. Never records a microphone.
 
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 #[repr(C)]
@@ -40,6 +42,11 @@ extern "C" {
 
 /// 250 ms at the source rate; older audio is dropped instead of delaying.
 const MAXIMUM_QUEUED_PACKETS: usize = 24;
+/// When more than this many packets (~80 ms) wait, the oldest are dropped so
+/// latency does not build up after a network burst or clock drift.
+const BACKLOG_LIMIT: usize = 8;
+/// Packets kept from a backlog: the newest ~40 ms.
+const BACKLOG_KEEP: usize = 4;
 
 enum Message {
     Play(Vec<u8>),
@@ -50,11 +57,13 @@ pub struct AudioPlayer {
     sender: Option<SyncSender<Message>>,
     worker: Option<JoinHandle<()>>,
     errors: Option<Receiver<String>>,
+    /// Set by stop(); the worker checks it even when the queue is full.
+    stopping: Arc<AtomicBool>,
 }
 
 impl AudioPlayer {
     pub fn new() -> Self {
-        Self { sender: None, worker: None, errors: None }
+        Self { sender: None, worker: None, errors: None, stopping: Arc::new(AtomicBool::new(false)) }
     }
 
     /// Opens the output stream. Errors are user-facing text.
@@ -69,9 +78,11 @@ impl AudioPlayer {
         let (sender, receiver) = mpsc::sync_channel::<Message>(MAXIMUM_QUEUED_PACKETS);
         let (error_sender, errors) = mpsc::channel::<String>();
         let (ready_sender, ready) = mpsc::channel::<Result<(), String>>();
+        let stopping = Arc::new(AtomicBool::new(false));
+        self.stopping = stopping.clone();
         let worker = std::thread::Builder::new()
             .name("linuxviewer-audio".into())
-            .spawn(move || playback(receiver, ready_sender, error_sender))
+            .spawn(move || playback(receiver, ready_sender, error_sender, stopping))
             .map_err(|e| e.to_string())?;
         match ready.recv() {
             Ok(Ok(())) => {
@@ -110,6 +121,7 @@ impl AudioPlayer {
     }
 
     pub fn stop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
         if let Some(sender) = self.sender.take() {
             let _ = sender.try_send(Message::Stop);
         }
@@ -141,7 +153,15 @@ fn pulse_error(code: c_int) -> String {
     }
 }
 
-fn playback(receiver: Receiver<Message>, ready: mpsc::Sender<Result<(), String>>, errors: mpsc::Sender<String>) {
+/// Keeps the newest packets of a backlog longer than BACKLOG_LIMIT.
+fn trim_backlog(packets: &mut Vec<Vec<u8>>) {
+    if packets.len() > BACKLOG_LIMIT {
+        packets.drain(..packets.len() - BACKLOG_KEEP);
+    }
+}
+
+fn playback(receiver: Receiver<Message>, ready: mpsc::Sender<Result<(), String>>, errors: mpsc::Sender<String>,
+            stopping: Arc<AtomicBool>) {
     let name = CString::new("LinuxViewer").unwrap();
     let stream = CString::new("Remote computer audio").unwrap();
     let spec = SampleSpec { format: PA_SAMPLE_S16LE, rate: 48_000, channels: 2 };
@@ -158,22 +178,52 @@ fn playback(receiver: Receiver<Message>, ready: mpsc::Sender<Result<(), String>>
         return;
     }
     let _ = ready.send(Ok(()));
-    while let Ok(message) = receiver.recv() {
-        match message {
-            Message::Play(pcm) => {
-                // SAFETY: buffer valid for its length.
-                if unsafe { pa_simple_write(simple, pcm.as_ptr().cast(), pcm.len(), &mut error) } < 0 {
-                    let _ = errors.send(pulse_error(error));
+    'outer: while let Ok(first) = receiver.recv() {
+        // Take everything already waiting, then drop the oldest part of a
+        // backlog so playback stays close to live.
+        let mut packets = Vec::new();
+        let mut stop = false;
+        for message in std::iter::once(first).chain(receiver.try_iter()) {
+            match message {
+                Message::Play(pcm) => packets.push(pcm),
+                Message::Stop => {
+                    stop = true;
                     break;
                 }
             }
-            Message::Stop => {
-                // SAFETY: valid handle.
-                unsafe { pa_simple_flush(simple, &mut error) };
+        }
+        trim_backlog(&mut packets);
+        for pcm in packets {
+            if stop || stopping.load(Ordering::SeqCst) {
                 break;
             }
+            // SAFETY: buffer valid for its length.
+            if unsafe { pa_simple_write(simple, pcm.as_ptr().cast(), pcm.len(), &mut error) } < 0 {
+                let _ = errors.send(pulse_error(error));
+                break 'outer;
+            }
+        }
+        if stop || stopping.load(Ordering::SeqCst) {
+            // SAFETY: valid handle.
+            unsafe { pa_simple_flush(simple, &mut error) };
+            break;
         }
     }
     // SAFETY: created above and freed once.
     unsafe { pa_simple_free(simple) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backlog_keeps_only_the_newest_packets() {
+        let mut short: Vec<Vec<u8>> = (0..BACKLOG_LIMIT as u8).map(|i| vec![i]).collect();
+        trim_backlog(&mut short);
+        assert_eq!(short.len(), BACKLOG_LIMIT);
+        let mut long: Vec<Vec<u8>> = (0..20u8).map(|i| vec![i]).collect();
+        trim_backlog(&mut long);
+        assert_eq!(long, (16..20u8).map(|i| vec![i]).collect::<Vec<_>>());
+    }
 }

@@ -76,13 +76,8 @@ pub fn present_preferences(parent: &Rc<MainWindow>) {
         r.set_visible(true);
     });
     restart_button.connect_clicked(|button| {
-        if let Some(app) = gio::Application::default() {
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).spawn();
-            }
-            app.quit();
-        }
         button.set_sensitive(false);
+        crate::request_restart();
     });
     page.add(&language_group);
 

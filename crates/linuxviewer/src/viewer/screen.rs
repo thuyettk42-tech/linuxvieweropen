@@ -2,7 +2,7 @@
 //! [`RemoteInput`]. It never captures the local screen.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -185,6 +185,14 @@ mod imp {
         /// Key currently being filtered by the input method: (evdev, text).
         pub key_in_flight: RefCell<Option<(u16, Option<String>, Modifiers)>>,
         pub consumed: Cell<bool>,
+        /// Set when a commit sent the in-flight key itself.
+        pub key_sent_by_commit: Cell<bool>,
+        /// Evdev code chosen at press time, by hardware keycode, so the release
+        /// matches even when the key symbol changed (Shift released first on
+        /// AZERTY and similar layouts).
+        pub pressed_codes: RefCell<HashMap<u32, u16>>,
+        /// AltGr (ISO_Level3_Shift) is held: its characters are sent as text.
+        pub altgr: Cell<bool>,
         pub im: RefCell<Option<gtk::IMMulticontext>>,
         pub pointer: Cell<Option<(f64, f64)>>,
         pub shortcuts_inhibited: Cell<bool>,
@@ -423,6 +431,8 @@ impl RemoteScreen {
         if was && !enabled {
             self.discard_composition();
             imp.raw_keys_down.borrow_mut().clear();
+            imp.pressed_codes.borrow_mut().clear();
+            imp.altgr.set(false);
             self.emit(RemoteInput::ReleaseAll);
         }
         if enabled {
@@ -533,6 +543,8 @@ impl RemoteScreen {
         if imp.input_enabled.get() {
             self.discard_composition();
             imp.raw_keys_down.borrow_mut().clear();
+            imp.pressed_codes.borrow_mut().clear();
+            imp.altgr.set(false);
             self.emit(RemoteInput::ReleaseAll);
         }
     }
@@ -662,6 +674,7 @@ impl RemoteScreen {
             if let Some((code, characters, modifiers)) = in_flight {
                 let single_ascii = text.len() == 1 && (0x20..=0x7e).contains(&text.as_bytes()[0]);
                 if single_ascii && characters.as_deref() == Some(text) {
+                    imp.key_sent_by_commit.set(true);
                     widget.send_raw_key(code, characters, true, modifiers);
                     return;
                 }
@@ -686,14 +699,27 @@ impl RemoteScreen {
             if !widget.input_enabled() {
                 return glib::Propagation::Proceed;
             }
-            let code = key_code(keyval, keycode);
             let imp = widget.imp();
+            // AltGr only selects characters on this computer's layout; Windows
+            // gets the resulting characters as text, not a right-Alt press.
+            if keyval == gdk::Key::ISO_Level3_Shift {
+                imp.altgr.set(true);
+                return glib::Propagation::Stop;
+            }
+            let code = key_code(keyval, keycode);
             if is_modifier_key(code) {
                 widget.emit(RemoteInput::Modifiers(Self::modifiers_after(code, true, state)));
                 return glib::Propagation::Stop;
             }
             let modifiers = Self::modifiers_from(state);
             let characters = keyval.to_unicode().map(|c| c.to_string());
+            if imp.altgr.get() {
+                if let Some(text) = characters.as_deref().filter(|t| t.chars().all(|c| !c.is_control())) {
+                    widget.emit(RemoteInput::Text(text.to_string()));
+                    return glib::Propagation::Stop;
+                }
+            }
+            imp.pressed_codes.borrow_mut().insert(keycode, code);
             let shortcut = modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER);
             // Shortcuts keep the physical-key path. Other keys go through the
             // input method first so Vietnamese (Telex/VNI) and other IMEs work.
@@ -701,9 +727,18 @@ impl RemoteScreen {
                 if let (Some(event), Some(im)) = (controller.current_event(), imp.im.borrow().clone()) {
                     *imp.key_in_flight.borrow_mut() = Some((code, characters.clone(), modifiers));
                     imp.consumed.set(false);
+                    imp.key_sent_by_commit.set(false);
                     let handled = im.filter_keypress(&event);
                     *imp.key_in_flight.borrow_mut() = None;
-                    if handled || imp.consumed.get() {
+                    if handled || imp.key_sent_by_commit.get() {
+                        return glib::Propagation::Stop;
+                    }
+                    // Engines often commit their preedit and then pass Enter,
+                    // Tab, Escape or arrows through unhandled: forward those so
+                    // "chào" + Enter also sends the Enter. A printable key that
+                    // only changed the composition stays consumed.
+                    let control_key = characters.as_deref().map_or(true, |t| t.chars().all(char::is_control));
+                    if imp.consumed.get() && !control_key {
                         return glib::Propagation::Stop;
                     }
                 }
@@ -717,7 +752,11 @@ impl RemoteScreen {
             if !widget.input_enabled() {
                 return;
             }
-            let code = key_code(keyval, keycode);
+            if keyval == gdk::Key::ISO_Level3_Shift {
+                widget.imp().altgr.set(false);
+                return;
+            }
+            let code = widget.imp().pressed_codes.borrow_mut().remove(&keycode).unwrap_or_else(|| key_code(keyval, keycode));
             if is_modifier_key(code) {
                 widget.emit(RemoteInput::Modifiers(Self::modifiers_after(code, false, state)));
                 return;

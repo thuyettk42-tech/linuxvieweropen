@@ -27,6 +27,8 @@ static ICON: &str = include_str!("../resources/io.github.linuxviewer.svg");
 
 thread_local! {
     static MAIN: RefCell<Option<Rc<ui::window::MainWindow>>> = const { RefCell::new(None) };
+    /// Start a new instance once this one has fully quit (language change).
+    static RESTART: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Copies log records to stderr and to a file users can attach to a report.
@@ -86,6 +88,41 @@ fn load_style() {
 }
 
 /// Tells connected computers before exiting, bounded by a timeout.
+/// Quits like the Quit action, then starts LinuxViewer again. Peers are told
+/// the session ended, and the new process starts only after this one has
+/// released its single-instance name.
+pub fn request_restart() {
+    RESTART.with(|r| r.set(true));
+    if let Some(app) = gio::Application::default().and_then(|a| a.downcast::<adw::Application>().ok()) {
+        quit_gracefully(&app);
+    }
+}
+
+/// Asks before ending remote sessions; quits straight away when none is open.
+fn confirm_quit(app: &adw::Application) {
+    let Some(main) = MAIN.with(|m| m.borrow().clone()) else { return quit_gracefully(app) };
+    let (viewer, _) = main.models();
+    let open = main.detached_viewers().len() + usize::from(viewer.phase() == crate::viewer::model::Phase::Connected);
+    if open == 0 {
+        return quit_gracefully(app);
+    }
+    let dialog = adw::AlertDialog::new(
+        Some(&i18n::tr("Quit LinuxViewer?")),
+        Some(&i18n::trf("This ends {} open remote session(s).", &[&open.to_string()])),
+    );
+    dialog.add_response("cancel", &i18n::tr("Cancel"));
+    dialog.add_response("quit", &i18n::tr("Quit"));
+    dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    let app = app.clone();
+    dialog.connect_response(None, move |_, response| {
+        if response == "quit" {
+            quit_gracefully(&app);
+        }
+    });
+    dialog.present(Some(&main.window));
+}
+
 fn quit_gracefully(app: &adw::Application) {
     thread_local! {
         static QUITTING: Cell<bool> = const { Cell::new(false) };
@@ -99,18 +136,33 @@ fn quit_gracefully(app: &adw::Application) {
         if let Some(main) = main {
             let (viewer, hosting) = main.models();
             let others = main.detached_viewers();
-            let shutdown = async {
-                for other in others {
-                    other.shutdown().await;
-                }
-                viewer.shutdown().await;
-                hosting.shutdown().await;
-            };
+            // All at once, so one stalled network cannot use up the time the
+            // other customers need to be told the session ended.
+            let mut pending: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>> = Vec::new();
+            for other in others {
+                pending.push(Box::pin(async move { other.shutdown().await }));
+            }
+            pending.push(Box::pin(async move { viewer.shutdown().await }));
+            pending.push(Box::pin(async move { hosting.shutdown().await }));
+            let shutdown = join_all(pending);
             let timeout = glib::timeout_future(Duration::from_secs(3));
             futures_select(shutdown, timeout).await;
         }
         app.quit();
     });
+}
+
+/// Completes when every future has.
+async fn join_all(mut pending: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>) {
+    std::future::poll_fn(|cx| {
+        pending.retain_mut(|future| future.as_mut().poll(cx).is_pending());
+        if pending.is_empty() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
 }
 
 /// Completes when either future does.
@@ -159,7 +211,7 @@ fn main() -> glib::ExitCode {
         app.add_action(&open_update);
         let quit = gio::SimpleAction::new("quit", None);
         let a = app.clone();
-        quit.connect_activate(move |_, _| quit_gracefully(&a));
+        quit.connect_activate(move |_, _| confirm_quit(&a));
         app.add_action(&quit);
     });
     app.connect_activate(|app| {
@@ -170,12 +222,18 @@ fn main() -> glib::ExitCode {
         let main = ui::window::MainWindow::new(app);
         let a = app.clone();
         main.window.connect_close_request(move |_| {
-            quit_gracefully(&a);
+            confirm_quit(&a);
             glib::Propagation::Stop
         });
         main.window.present();
         update::watch(&main);
         MAIN.with(|m| *m.borrow_mut() = Some(main));
     });
-    app.run()
+    let code = app.run();
+    if RESTART.with(|r| r.get()) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    }
+    code
 }

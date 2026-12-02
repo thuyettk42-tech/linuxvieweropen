@@ -130,10 +130,12 @@ impl ChatPanel {
         let t = tools.clone();
         panel.entry.connect_changed(move |entry| t.draft_changed(entry.text().is_empty()));
 
+        // Listeners live inside `tools`; holding it strongly here would keep
+        // every closed session's chat and clipboard state alive.
         let weak = Rc::downgrade(&panel);
-        let t = tools.clone();
+        let t = Rc::downgrade(tools);
         tools.connect_changed(move || {
-            if let Some(panel) = weak.upgrade() {
+            if let (Some(panel), Some(t)) = (weak.upgrade(), t.upgrade()) {
                 panel.refresh(&t);
             }
         });
@@ -252,17 +254,21 @@ pub fn clipboard_button(tools: &Rc<SessionTools>) -> gtk::MenuButton {
     button.set_popover(Some(&popover));
 
     let updating = Rc::new(std::cell::Cell::new(false));
-    let t = tools.clone();
+    let t = Rc::downgrade(tools);
     let u = updating.clone();
     toggle.connect_active_notify(move |toggle| {
         if !u.get() {
-            t.set_clipboard_enabled(toggle.is_active());
+            if let Some(t) = t.upgrade() {
+                t.set_clipboard_enabled(toggle.is_active());
+            }
         }
     });
     let refresh = {
-        let tools = tools.clone();
+        // Weak: this closure is stored in tools' own listener list.
+        let weak_tools = Rc::downgrade(tools);
         let button = button.clone();
         move || {
+            let Some(tools) = weak_tools.upgrade() else { return };
             updating.set(true);
             toggle.set_active(tools.clipboard_enabled());
             toggle.set_sensitive(tools.is_active() && !tools.updating_clipboard());
@@ -282,8 +288,12 @@ pub fn clipboard_button(tools: &Rc<SessionTools>) -> gtk::MenuButton {
                 row.set_subtitle(&if entry.outgoing { tr("Sent from this computer. Click to copy again.") } else { tr("Received from the other computer. Click to copy.") });
                 row.add_prefix(&gtk::Image::from_icon_name(if entry.outgoing { "go-up-symbolic" } else { "go-down-symbolic" }));
                 row.set_activatable(true);
-                let tools = tools.clone();
-                row.connect_activated(move |_| tools.copy_to_local(&entry));
+                let tools = Rc::downgrade(&tools);
+                row.connect_activated(move |_| {
+                    if let Some(tools) = tools.upgrade() {
+                        tools.copy_to_local(&entry);
+                    }
+                });
                 history.append(&row);
             }
             if tools.clipboard_enabled() {

@@ -30,6 +30,9 @@ pub struct MainWindow {
     update_banner: adw::Banner,
     update_url: RefCell<String>,
     session: RefCell<Option<Rc<SessionPage>>>,
+    /// Narrow window: session toolbars hide their labels. One window-wide
+    /// breakpoint drives this, so closed session pages are not kept alive.
+    compact_toolbar: Cell<bool>,
     // Connect card
     id_entry: gtk::Entry,
     id_display: gtk::Label,
@@ -359,6 +362,7 @@ impl MainWindow {
             update_banner,
             update_url: RefCell::new(crate::update::RELEASES_PAGE.into()),
             session: RefCell::new(None),
+            compact_toolbar: Cell::new(false),
             id_entry,
             id_display,
             password_entry,
@@ -405,6 +409,20 @@ impl MainWindow {
                 open_uri(Some(&this.window), &url);
             }
         });
+        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 1100.0, adw::LengthUnit::Sp));
+        let weak = Rc::downgrade(&this);
+        compact.connect_apply(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.set_compact_toolbar(true);
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        compact.connect_unapply(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.set_compact_toolbar(false);
+            }
+        });
+        this.window.add_breakpoint(compact);
         let weak = Rc::downgrade(&this);
         this.stack.connect_visible_child_name_notify(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -423,6 +441,18 @@ impl MainWindow {
     /// The session being set up or shown on the home page.
     pub fn viewer(&self) -> Rc<ViewerModel> {
         self.viewer.borrow().clone()
+    }
+
+    fn set_compact_toolbar(&self, compact: bool) {
+        self.compact_toolbar.set(compact);
+        let pages = self.session.borrow().iter().cloned()
+            .chain(self.detached.borrow().iter().map(|d| d.page.clone()))
+            .collect::<Vec<_>>();
+        for page in pages {
+            for label in &page.compact_labels {
+                label.set_visible(!compact);
+            }
+        }
     }
 
     /// Only the session on screen receives text copied on this computer, so a
@@ -590,11 +620,9 @@ impl MainWindow {
         });
         let page = SessionPage::new(model, on_home, toast, on_switch_sides);
         self.stack.add_named(&page.root, Some("session"));
-        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 1100.0, adw::LengthUnit::Sp));
         for label in &page.compact_labels {
-            compact.add_setter(label, "visible", Some(&false.to_value()));
+            label.set_visible(!self.compact_toolbar.get());
         }
-        self.window.add_breakpoint(compact);
         *self.session.borrow_mut() = Some(page);
     }
 

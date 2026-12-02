@@ -177,7 +177,7 @@ impl Recorder {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
-        let mut stdin = child.stdin.take().ok_or("ffmpeg stdin unavailable")?;
+        let mut stdin = child.stdin.take().ok_or_else(|| tr("ffmpeg could not receive video frames."))?;
         let (sender, receiver) = sync_channel::<Arc<Vec<u8>>>(30);
         let writer = std::thread::spawn(move || {
             while let Ok(frame) = receiver.recv() {
@@ -217,9 +217,9 @@ impl Recorder {
             let status = child.map(|mut c| c.wait());
             let _ = tx.send(match status {
                 Some(Ok(status)) if status.success() => Ok(path),
-                Some(Ok(status)) => Err(format!("ffmpeg exited with {status}")),
+                Some(Ok(status)) => Err(crate::i18n::trf("ffmpeg stopped with an error ({}).", &[&status.to_string()])),
                 Some(Err(e)) => Err(e.to_string()),
-                None => Err("ffmpeg did not start".into()),
+                None => Err(tr("ffmpeg did not start.")),
             });
         });
         let mut done = Some(done);
