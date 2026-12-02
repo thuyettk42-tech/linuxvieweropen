@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  protocol:
+    name: Protocol crate (build + test)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev libturbojpeg0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ultraviewer-protocol --locked
+
+  app:
+    name: App (build + test, Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libssl-dev \
+            libturbojpeg0-dev libpulse-dev libpipewire-0.3-dev clang pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      # Ubuntu 24.04 ships GTK 4.14 / libadwaita 1.5, so drop the default
+      # gtk_4_16 feature but keep the captcha (WebKitGTK) one.
+      - name: Build
+        run: cargo build -p linuxviewer --locked --no-default-features --features captcha
+      - name: Test
+        run: cargo test -p linuxviewer --locked --no-default-features --features captcha
+      # Advisory for now: the codebase has not been formatted/linted in CI before.
+      - name: Format check
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        continue-on-error: true
+        run: cargo clippy --workspace --locked --no-default-features --features linuxviewer/captcha -- -D warnings
