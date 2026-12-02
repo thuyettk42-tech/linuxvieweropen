@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gtk::glib;
 use ultraviewer_protocol::commands::{CommandMessage, QualityPreset, RemoteAction, RemoteControlCommands, RemoteMonitor};
@@ -90,6 +91,45 @@ struct State {
     allows_input: Arc<AtomicBool>,
     supports_binary_keyboard: bool,
     recent: Vec<String>,
+    reconnect: Option<Reconnect>,
+}
+
+/// What is needed to bring a dropped session back, kept only while the
+/// session is open and cleared as soon as the person disconnects or it fails
+/// for good.
+struct Reconnect {
+    id: String,
+    password: String,
+    screen: (i32, i32),
+    /// Attempts made since the last successful connection.
+    attempt: u32,
+    /// Only a session that was really established is retried; a first
+    /// connection that fails reports its error straight away.
+    was_connected: bool,
+}
+
+/// Waits (in seconds) before each automatic reconnection attempt.
+const RECONNECT_DELAYS: [u64; 5] = [2, 4, 8, 15, 30];
+
+/// Delay before attempt number `attempt` (0-based), or `None` once the
+/// attempts are used up.
+fn reconnect_delay(attempt: u32) -> Option<Duration> {
+    RECONNECT_DELAYS.get(attempt as usize).map(|seconds| Duration::from_secs(*seconds))
+}
+
+/// Network-level failures that may pass; anything else (wrong password,
+/// blocked, unsupported version, invalid data, ...) will not be fixed by
+/// trying again.
+fn is_transient(error: &SessionError) -> bool {
+    use ultraviewer_protocol::transport::TransportError as T;
+    match error {
+        SessionError::TimedOut => true,
+        SessionError::Transport(transport) => matches!(
+            transport,
+            T::ConnectionTimedOut | T::NotOpen | T::Closed | T::TruncatedFrame | T::DnsLookupFailed | T::NoIpv4Addresses | T::Tls(_) | T::Io(_)
+        ),
+        _ => false,
+    }
 }
 
 pub type CommandPortProvider = Rc<dyn Fn() -> Option<ultraviewer_protocol::host::CommandPort>>;
@@ -155,6 +195,7 @@ impl ViewerModel {
                 allows_input: Arc::new(AtomicBool::new(false)),
                 supports_binary_keyboard: true,
                 recent,
+                reconnect: None,
             }),
             listeners: RefCell::default(),
             command_port: RefCell::new(None),
@@ -397,6 +438,13 @@ impl ViewerModel {
             self.notify(Change::State);
             return;
         }
+        self.state.borrow_mut().reconnect = Some(Reconnect { id: id.clone(), password: password.clone(), screen: local_screen, attempt: 0, was_connected: false });
+        let status = trf("Connecting to {}…", &[&format_id(&id)]);
+        self.start(id, password, local_screen, status);
+    }
+
+    /// Opens a protocol session for `id` (first connection or a reconnect).
+    fn start(self: &Rc<Self>, id: String, password: String, local_screen: (i32, i32), status: String) {
         let generation = {
             let mut state = self.state.borrow_mut();
             state.password.clear();
@@ -406,7 +454,7 @@ impl ViewerModel {
             state.frame = None;
             state.selected_monitor = 0;
             state.phase = Phase::Connecting;
-            state.status = trf("Connecting to {}…", &[&format_id(&id)]);
+            state.status = status;
             state.generation += 1;
             state.pending_credential = Some((id.clone(), password.clone()));
             state.captcha = None;
@@ -431,7 +479,12 @@ impl ViewerModel {
         };
         let streams = match streams {
             Ok(streams) => streams,
-            Err(error) => return self.fail(error_text(&error), generation),
+            Err(error) => {
+                if self.try_reconnect(&error, generation) {
+                    return;
+                }
+                return self.fail(error_text(&error), generation);
+            }
         };
         self.state.borrow_mut().session = Some(streams.handle.clone());
 
@@ -532,9 +585,16 @@ impl ViewerModel {
             SessionEvent::Closed(error) => {
                 let phase = self.phase();
                 match (phase, error) {
-                    (Phase::Connecting, Some(error)) => self.fail(error_text(&error), generation),
+                    (Phase::Connecting, Some(error)) => {
+                        if !self.try_reconnect(&error, generation) {
+                            self.fail(error_text(&error), generation);
+                        }
+                    }
                     (Phase::Connecting, None) => self.fail(tr("The connection ended before the other computer authenticated the session."), generation),
                     (Phase::Connected, Some(error)) => {
+                        if self.try_reconnect(&error, generation) {
+                            return;
+                        }
                         let text = error_text(&error);
                         self.end_session(tr("The remote session ended with an error."), Some(text));
                     }
@@ -558,6 +618,10 @@ impl ViewerModel {
             state.phase = Phase::Connected;
             state.allows_input.store(peer.allows_remote_input, Ordering::SeqCst);
             state.supports_binary_keyboard = peer.supports_binary_keyboard;
+            if let Some(reconnect) = state.reconnect.as_mut() {
+                reconnect.attempt = 0;
+                reconnect.was_connected = true;
+            }
             (id, state.session.clone())
         };
         self.remember_partner(&id);
@@ -665,6 +729,7 @@ impl ViewerModel {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
             state.pending_credential = None;
+            state.reconnect = None;
             state.phase = Phase::Disconnected;
             state.status = tr("You disconnected from the remote computer.");
             state.frame = None;
@@ -713,6 +778,7 @@ impl ViewerModel {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
             state.pending_credential = None;
+            state.reconnect = None;
             state.captcha = None;
             state.phase = Phase::Disconnected;
             state.status = if had_connected { tr("The remote session ended with an error.") } else { tr("The connection could not be established.") };
@@ -732,11 +798,68 @@ impl ViewerModel {
         self.notify(Change::State);
     }
 
+    /// After a network drop in an established session, tears the old session
+    /// down and opens a new one after a short wait. Returns false when the
+    /// failure should be reported instead.
+    fn try_reconnect(self: &Rc<Self>, error: &SessionError, generation: u64) -> bool {
+        if !is_transient(error) {
+            return false;
+        }
+        let (id, password, screen, delay, handle, next_generation) = {
+            let mut state = self.state.borrow_mut();
+            if state.generation != generation {
+                return false;
+            }
+            let Some(reconnect) = state.reconnect.as_mut() else { return false };
+            if !reconnect.was_connected {
+                return false;
+            }
+            let attempt = reconnect.attempt;
+            let Some(delay) = reconnect_delay(attempt) else { return false };
+            reconnect.attempt += 1;
+            let (id, password, screen) = (reconnect.id.clone(), reconnect.password.clone(), reconnect.screen);
+            state.generation += 1;
+            state.phase = Phase::Connecting;
+            state.status = trf(
+                "Connection lost. Reconnecting in {}s (attempt {} of {})…",
+                &[&delay.as_secs().to_string(), &(attempt + 1).to_string(), &RECONNECT_DELAYS.len().to_string()],
+            );
+            state.pending_credential = None;
+            state.captcha = None;
+            state.frame = None;
+            state.info = None;
+            state.selected_monitor = 0;
+            (id, password, screen, delay, state.session.take(), state.generation)
+        };
+        self.stop_input();
+        self.stop_audio();
+        self.cursor.borrow_mut().reset();
+        self.tools.deactivate();
+        if let Some(handle) = handle {
+            runtime::spawn(async move { handle.close().await });
+        }
+        self.notify(Change::State);
+
+        let model = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            glib::timeout_future(delay).await;
+            let Some(model) = model.upgrade() else { return };
+            // Disconnecting (or any other change) in the meantime cancels this.
+            if model.state.borrow().generation != next_generation {
+                return;
+            }
+            let status = trf("Reconnecting to {}…", &[&format_id(&id)]);
+            model.start(id, password, screen, status);
+        });
+        true
+    }
+
     fn end_session(self: &Rc<Self>, message: String, error: Option<String>) {
         let handle = {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
             state.pending_credential = None;
+            state.reconnect = None;
             state.captcha = None;
             state.phase = Phase::Disconnected;
             state.status = message;
@@ -1078,5 +1201,39 @@ fn remote_info(partner_id: &str, peer: &PeerSummary) -> RemoteInfo {
         virtual_top: peer.virtual_top,
         width: peer.width,
         height: peer.height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ultraviewer_protocol::transport::TransportError;
+
+    #[test]
+    fn reconnect_delays_grow_and_then_stop() {
+        let delays: Vec<u64> = (0..RECONNECT_DELAYS.len() as u32).map(|a| reconnect_delay(a).unwrap().as_secs()).collect();
+        assert_eq!(delays, vec![2, 4, 8, 15, 30]);
+        assert!(reconnect_delay(RECONNECT_DELAYS.len() as u32).is_none());
+    }
+
+    #[test]
+    fn only_network_failures_are_retried() {
+        assert!(is_transient(&SessionError::TimedOut));
+        assert!(is_transient(&SessionError::Transport(TransportError::ConnectionTimedOut)));
+        assert!(is_transient(&SessionError::Transport(TransportError::Closed)));
+        assert!(is_transient(&SessionError::Transport(TransportError::Io("reset".into()))));
+        assert!(!is_transient(&SessionError::Transport(TransportError::HeaderTooLarge)));
+        assert!(!is_transient(&SessionError::WrongPassword));
+        assert!(!is_transient(&SessionError::PartnerBlocked));
+        assert!(!is_transient(&SessionError::UnsupportedVersion));
+        assert!(!is_transient(&SessionError::Closed));
+    }
+
+    #[test]
+    fn id_helpers() {
+        assert_eq!(normalize_id("123 456-789"), "123456789");
+        assert_eq!(format_id("123456789"), "123 456 789");
+        assert_eq!(format_id("1234"), "1 234");
+        assert_eq!(format_id(""), "");
     }
 }

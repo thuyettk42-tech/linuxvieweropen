@@ -295,6 +295,8 @@ static VIETNAMESE: &[(&str, &str)] = &[
     ("Disconnected", "Đã ngắt kết nối"),
     ("Enter the ID and password from the other computer.", "Nhập ID và mật khẩu từ máy kia."),
     ("Connecting to {}…", "Đang kết nối {}…"),
+    ("Connection lost. Reconnecting in {}s (attempt {} of {})…", "Mất kết nối. Tự kết nối lại sau {} giây (lần {}/{})…"),
+    ("Reconnecting to {}…", "Đang kết nối lại {}…"),
     ("Connected to {}.", "Đã kết nối với {}."),
     ("You disconnected from the remote computer.", "Bạn đã ngắt kết nối với máy tính từ xa."),
     ("The remote session ended.", "Phiên truy cập từ xa đã kết thúc."),
