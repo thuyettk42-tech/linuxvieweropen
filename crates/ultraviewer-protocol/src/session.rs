@@ -113,6 +113,10 @@ pub enum SessionError {
     AlreadyOpen,
     #[error("Enter the remote computer's UltraViewer ID and password.")]
     InvalidPartner,
+    /// UltraViewer passwords are plain ASCII; accented letters usually mean
+    /// a Vietnamese input method was on while typing it.
+    #[error("The password can only contain letters and digits without accents. Turn off Vietnamese typing and enter it again.")]
+    PasswordNotAscii,
     #[error("The remote session is not connected.")]
     NotConnected,
     #[error("The remote connection timed out.")]
@@ -274,6 +278,9 @@ pub struct SessionStreams {
 pub fn connect(configuration: SessionConfiguration, partner_id: &str, password: &str) -> Result<SessionStreams, SessionError> {
     if partner_id.is_empty() || partner_id.len() > 64 || !partner_id.bytes().all(|b| b.is_ascii_digit()) || password.is_empty() {
         return Err(SessionError::InvalidPartner);
+    }
+    if !password.chars().all(|c| (' '..='~').contains(&c)) {
+        return Err(SessionError::PasswordNotAscii);
     }
     configuration.registration.encode()?;
     if configuration.registration.uses_proxy {

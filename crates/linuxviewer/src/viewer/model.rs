@@ -430,7 +430,8 @@ impl ViewerModel {
         }
         let (id, password) = {
             let state = self.state.borrow();
-            (state.partner_id.clone(), state.password.clone())
+            // Copied passwords often carry a trailing space or newline.
+            (state.partner_id.clone(), state.password.trim().to_string())
         };
         if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_digit()) {
             self.state.borrow_mut().error = Some(tr("Enter the partner ID shown in UltraViewer on the other computer."));

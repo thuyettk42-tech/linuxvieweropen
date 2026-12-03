@@ -356,6 +356,7 @@ static VIETNAMESE: &[(&str, &str)] = &[
     ("Restoring the relay connection…", "Đang khôi phục kết nối qua máy chủ chuyển tiếp…"),
     ("A remote session is already open.", "Đã có một phiên truy cập đang mở."),
     ("Enter the remote computer's UltraViewer ID and password.", "Nhập ID và mật khẩu UltraViewer của máy kia."),
+    ("The password can only contain letters and digits without accents. Turn off Vietnamese typing and enter it again.", "Mật khẩu chỉ gồm chữ và số không dấu. Hãy tắt bộ gõ tiếng Việt rồi nhập lại."),
     ("The remote session is not connected.", "Phiên truy cập từ xa chưa được kết nối."),
     ("The remote connection timed out.", "Kết nối từ xa đã hết thời gian chờ."),
     ("The remote computer disconnected.", "Máy tính từ xa đã ngắt kết nối."),
