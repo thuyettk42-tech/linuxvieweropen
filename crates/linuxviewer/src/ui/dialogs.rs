@@ -25,14 +25,14 @@ pub fn present_about(parent: &impl IsA<gtk::Widget>) {
         .version(env!("CARGO_PKG_VERSION"))
         .comments(format!(
             "{}\n\n{}",
-            tr("An independent Linux client for UltraViewer interoperability, ported from MacViewer by thehieucf."),
+            tr("An independent Linux client for UltraViewer interoperability, ported from MacViewer."),
             tr("LinuxViewer is an independent implementation and not an official UltraViewer product. Only connect to computers you are authorized to access.")
         ))
         .license_type(gtk::License::MitX11)
         .website("https://github.com/thuyettk42-tech/linuxvieweropen")
         .issue_url("https://github.com/thuyettk42-tech/linuxvieweropen/issues")
-        .developer_name("thehieucf")
-        .developers(["thehieucf https://github.com/thehieucf"])
+        .developer_name("anonymous")
+        .developers(["anonymous"])
         .build();
     about.add_credit_section(Some(&tr("Ported from")), &["MacViewer https://github.com/DeanOpen/MacViewer"]);
     about.add_link("UltraViewer", "https://ultraviewer.net");
