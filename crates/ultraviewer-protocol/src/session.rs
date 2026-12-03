@@ -84,6 +84,9 @@ pub enum SessionEvent {
     Chat(String),
     Typing(bool),
     Clipboard(String),
+    /// A file-transfer message from the remote computer (offer, accept, data,
+    /// acknowledgment or cancel); the app's file engine answers it.
+    FileTransfer(crate::file_transfer::Message),
     ComputerAudio(Vec<u8>),
     Cursor(CursorMessage),
     /// UltraViewer wants a person to solve a captcha before it registers this
@@ -182,6 +185,9 @@ enum Command {
     SetAudio { enabled: bool, reply: Reply },
     SetClipboardSharing { enabled: bool, reply: Reply },
     SendClipboard { text: String, reply: Reply },
+    /// Sent in order with everything queued before; no reply, so a batch
+    /// from the file engine is queued synchronously and cannot reorder.
+    SendFileMessages { messages: Vec<crate::file_transfer::Message> },
     RefreshScreen { reply: Reply },
     SolveCaptcha { token: String },
     Close { reply: oneshot::Sender<()> },
@@ -227,6 +233,12 @@ impl SessionHandle {
 
     pub async fn send_clipboard(&self, text: String) -> Result<(), SessionError> {
         self.request(|reply| Command::SendClipboard { text, reply }).await
+    }
+
+    /// Queues file-transfer messages for the remote computer, in order. Returns
+    /// false once the session has ended.
+    pub fn send_file_messages(&self, messages: Vec<crate::file_transfer::Message>) -> bool {
+        self.commands.send(Command::SendFileMessages { messages }).is_ok()
     }
 
     pub async fn refresh_screen(&self) -> Result<(), SessionError> {
@@ -525,6 +537,18 @@ impl Actor {
                     Err(error) => Err(error),
                 };
                 let _ = reply.send(result);
+            }
+            Command::SendFileMessages { messages } => {
+                if self.require_active().is_err() {
+                    return;
+                }
+                for message in messages {
+                    let encoded = message.encode(crate::file_transfer::Role::Viewer);
+                    if let Err(error) = self.send_to_peer(&encoded.payload, encoded.format_flag, None).await {
+                        log::warn!("file transfer message could not be sent: {error}");
+                        break;
+                    }
+                }
             }
             Command::SendTyping { typing, reply } => {
                 let result = match self.require_active() {
@@ -1350,6 +1374,15 @@ impl Actor {
                         log::debug!("chat command {command} ignored before the session is active");
                     }
                 }
+                13 | 14 | 15 | 16 | 21 => {
+                    if self.phase == Phase::Active {
+                        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+                        match crate::file_transfer::Message::decode_host_parts(&refs) {
+                            Some(message) => self.emit(SessionEvent::FileTransfer(message)).await?,
+                            None => log::warn!("file transfer message ignored: {}", chat::describe_parts(&parts)),
+                        }
+                    }
+                }
                 0 => self.consume_initialization(&parts, upgrading).await?,
                 1 => {
                     if self.phase != Phase::Active || self.renderer.is_none() {
@@ -1689,7 +1722,7 @@ fn reject(command: Command) {
         | Command::SetClipboardSharing { reply, .. }
         | Command::SendClipboard { reply, .. }
         | Command::RefreshScreen { reply } => reply,
-        Command::SolveCaptcha { .. } => return,
+        Command::SolveCaptcha { .. } | Command::SendFileMessages { .. } => return,
         Command::Close { reply } => {
             let _ = reply.send(());
             return;

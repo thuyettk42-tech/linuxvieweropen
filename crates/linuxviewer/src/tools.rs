@@ -1,8 +1,10 @@
-//! Per-session text tools: chat and opt-in clipboard sharing. Nothing is
-//! persisted. Existing clipboard contents are not sent when sharing starts.
+//! Per-session tools: chat, opt-in clipboard sharing and file transfer.
+//! Nothing is persisted. Existing clipboard contents are not sent when
+//! sharing starts. Received files are saved only after the person accepts.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
@@ -10,11 +12,14 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
+use ultraviewer_protocol::file_transfer::{self, Engine, Event, Message};
 
 pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 pub type TextSender = Rc<dyn Fn(String) -> LocalFuture<Result<(), String>>>;
 pub type FlagSender = Rc<dyn Fn(bool) -> LocalFuture<Result<(), String>>>;
+/// Queues file messages in order; false once the session is gone.
+pub type FileSender = Rc<dyn Fn(Vec<Message>) -> bool>;
 
 #[derive(Clone)]
 pub struct ToolsBackend {
@@ -22,6 +27,49 @@ pub struct ToolsBackend {
     pub send_clipboard: TextSender,
     pub set_sharing: FlagSender,
     pub send_typing: FlagSender,
+    /// None where file transfer is not available (sharing this computer).
+    pub send_files: Option<FileSender>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferState {
+    /// Incoming, waiting for Save or Decline here.
+    Offered,
+    /// Outgoing, waiting for the other computer to accept.
+    Waiting,
+    Transferring,
+    Completed,
+    Canceled,
+    Failed(String),
+}
+
+/// One file sent or received in this session.
+#[derive(Debug, Clone)]
+pub struct FileTransferItem {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub outgoing: bool,
+    pub bytes: u64,
+    pub state: TransferState,
+    /// Where an incoming file is written, once accepted.
+    pub location: Option<PathBuf>,
+}
+
+impl FileTransferItem {
+    pub fn is_finished(&self) -> bool {
+        matches!(self.state, TransferState::Completed | TransferState::Canceled | TransferState::Failed(_))
+    }
+
+    pub fn fraction(&self) -> f64 {
+        if self.size > 0 {
+            (self.bytes as f64 / self.size as f64).min(1.0)
+        } else if self.state == TransferState::Completed {
+            1.0
+        } else {
+            0.0
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +109,7 @@ struct State {
     latest_clipboard_text: Option<String>,
     clipboard_handler: Option<(gdk::Clipboard, glib::SignalHandlerId)>,
     unread: usize,
+    transfers: Vec<FileTransferItem>,
 }
 
 /// Observable tools state; listeners refresh their widgets on change.
@@ -71,11 +120,14 @@ pub struct SessionTools {
     /// Whether this session is the one on screen. Text copied on this
     /// computer goes only to that session, not to every open customer.
     foreground: Cell<bool>,
+    /// Open files of this session's transfers; reset (partial downloads
+    /// removed) when the session ends.
+    files: RefCell<Engine>,
 }
 
 impl SessionTools {
     pub fn new(share_by_default: Rc<dyn Fn() -> bool>) -> Rc<Self> {
-        let tools = Rc::new(Self { state: RefCell::default(), listeners: RefCell::default(), share_by_default, foreground: Cell::new(true) });
+        let tools = Rc::new(Self { state: RefCell::default(), listeners: RefCell::default(), share_by_default, foreground: Cell::new(true), files: RefCell::new(Engine::default()) });
         tools.state.borrow_mut().clipboard_status = tr("Clipboard sharing is off.");
         tools
     }
@@ -175,7 +227,11 @@ impl SessionTools {
             state.clipboard_status = tr("Clipboard sharing is off.");
             state.history.clear();
             state.notice = None;
+            for item in state.transfers.iter_mut().filter(|t| !t.is_finished()) {
+                item.state = TransferState::Canceled;
+            }
         }
+        self.files.borrow_mut().reset();
         self.changed();
     }
 
@@ -221,6 +277,143 @@ impl SessionTools {
             }
             tools.changed();
         });
+    }
+
+    // ---------------------------------------------------------- file transfer
+
+    pub fn file_transfer_available(&self) -> bool {
+        let state = self.state.borrow();
+        state.active && state.backend.as_ref().is_some_and(|b| b.send_files.is_some())
+    }
+
+    pub fn transfers(&self) -> Vec<FileTransferItem> {
+        self.state.borrow().transfers.clone()
+    }
+
+    /// Offers a file on this computer to the remote one.
+    pub fn send_file(&self, path: &Path) {
+        if !self.file_transfer_available() {
+            return;
+        }
+        let result = self.files.borrow_mut().offer_file(path);
+        match result {
+            Ok((offer, update)) => {
+                self.state.borrow_mut().transfers.push(FileTransferItem {
+                    id: offer.transfer_id.clone(),
+                    name: offer.file_name.clone(),
+                    size: offer.size,
+                    outgoing: true,
+                    bytes: 0,
+                    state: TransferState::Waiting,
+                    location: None,
+                });
+                self.apply_file_update(update);
+            }
+            Err(error) => {
+                self.state.borrow_mut().error = Some(trf("The file could not be sent: {}", &[&tr(&error.to_string())]));
+                self.changed();
+            }
+        }
+    }
+
+    /// Saves an offered file into `folder` under a name that is not taken yet.
+    pub fn accept_file(&self, id: &str, folder: &Path) {
+        let name = self.state.borrow().transfers.iter()
+            .find(|t| t.id == id && t.state == TransferState::Offered)
+            .map(|t| t.name.clone());
+        let Some(name) = name else { return };
+        let destination = file_transfer::unique_destination(folder, &name);
+        let result = self.files.borrow_mut().accept(id, &destination);
+        match result {
+            Ok(update) => {
+                if let Some(item) = self.state.borrow_mut().transfers.iter_mut().find(|t| t.id == id) {
+                    item.location = Some(destination);
+                    item.state = TransferState::Transferring;
+                }
+                self.apply_file_update(update);
+            }
+            Err(error) => {
+                let update = self.files.borrow_mut().fail(id, &error.to_string());
+                self.apply_file_update(update);
+            }
+        }
+    }
+
+    /// Declines an offer or stops a transfer in either direction.
+    pub fn cancel_file(&self, id: &str) {
+        let update = self.files.borrow_mut().cancel(id);
+        self.apply_file_update(update);
+    }
+
+    pub fn receive_file_message(&self, message: Message) {
+        if !self.is_active() {
+            return;
+        }
+        let update = self.files.borrow_mut().consume(message);
+        self.apply_file_update(update);
+    }
+
+    /// Sends the update's replies (in order, before any later message) and
+    /// records its events for the UI.
+    fn apply_file_update(&self, update: file_transfer::Update) {
+        if !update.messages.is_empty() {
+            let sender = self.state.borrow().backend.as_ref().and_then(|b| b.send_files.clone());
+            let sent = sender.is_some_and(|send| send(update.messages));
+            if !sent {
+                self.files.borrow_mut().reset();
+            }
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            for event in update.events {
+                match event {
+                    Event::Offer(offer) => {
+                        state.unread += 1;
+                        state.transfers.push(FileTransferItem {
+                            id: offer.transfer_id,
+                            name: offer.file_name,
+                            size: offer.size,
+                            outgoing: false,
+                            bytes: 0,
+                            state: TransferState::Offered,
+                            location: None,
+                        });
+                    }
+                    Event::Progress(id, bytes) => {
+                        if let Some(item) = state.transfers.iter_mut().find(|t| t.id == id) {
+                            item.bytes = bytes;
+                            item.state = TransferState::Transferring;
+                        }
+                    }
+                    Event::Completed(id) => {
+                        if let Some(item) = state.transfers.iter_mut().find(|t| t.id == id) {
+                            item.bytes = item.size;
+                            item.state = TransferState::Completed;
+                        }
+                    }
+                    Event::Canceled(id) => {
+                        if let Some(item) = state.transfers.iter_mut().find(|t| t.id == id) {
+                            item.state = TransferState::Canceled;
+                        }
+                    }
+                    Event::Failed(id, reason) => {
+                        if let Some(item) = state.transfers.iter_mut().find(|t| t.id == id) {
+                            item.state = TransferState::Failed(tr(&reason));
+                        }
+                    }
+                }
+            }
+            // Keep the list short: drop the oldest finished entries.
+            while state.transfers.len() > 50 {
+                match state.transfers.iter().position(FileTransferItem::is_finished) {
+                    Some(index) => {
+                        state.transfers.remove(index);
+                    }
+                    None => break,
+                }
+            }
+        }
+        self.changed();
     }
 
     pub fn receive_chat(self: &Rc<Self>, text: String) {

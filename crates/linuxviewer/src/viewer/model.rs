@@ -562,6 +562,7 @@ impl ViewerModel {
             SessionEvent::Chat(text) => self.tools.receive_chat(text),
             SessionEvent::Typing(typing) => self.tools.receive_typing(typing),
             SessionEvent::Clipboard(text) => self.tools.receive_clipboard(text),
+            SessionEvent::FileTransfer(message) => self.tools.receive_file_message(message),
             SessionEvent::ComputerAudio(pcm) => {
                 if self.phase() != Phase::Connected || !self.audio_enabled() {
                     return;
@@ -654,8 +655,8 @@ impl ViewerModel {
     fn activate_tools(self: &Rc<Self>, handle: SessionHandle, generation: u64) {
         let model = Rc::downgrade(self);
         let alive = move || model.upgrade().is_some_and(|m| m.state.borrow().generation == generation && m.phase() == Phase::Connected);
-        let (h1, h2, h3, h4) = (handle.clone(), handle.clone(), handle.clone(), handle);
-        let (a1, a2, a3, a4) = (alive.clone(), alive.clone(), alive.clone(), alive);
+        let (h1, h2, h3, h4, h5) = (handle.clone(), handle.clone(), handle.clone(), handle.clone(), handle);
+        let (a1, a2, a3, a4, a5) = (alive.clone(), alive.clone(), alive.clone(), alive.clone(), alive);
         self.tools.activate(ToolsBackend {
             send_chat: Rc::new(move |text| {
                 let handle = h1.clone();
@@ -697,6 +698,9 @@ impl ViewerModel {
                     handle.send_typing(typing).await.map_err(|e| e.to_string())
                 })
             }),
+            // Queued synchronously, so each batch from the file engine goes
+            // out in order before any later one.
+            send_files: Some(Rc::new(move |messages: Vec<ultraviewer_protocol::file_transfer::Message>| a5() && h5.send_file_messages(messages))),
         });
     }
 

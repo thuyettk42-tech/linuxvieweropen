@@ -929,6 +929,9 @@ impl HostingModel {
                     Ok(())
                 })
             }),
+            // File transfer is offered while controlling another computer;
+            // sharing this one does not take files yet.
+            send_files: None,
         });
     }
 }

@@ -1,12 +1,14 @@
-//! Chat sidebar and clipboard popover, shared by outgoing and incoming sessions.
+//! Chat sidebar (messages and file transfers) and clipboard popover, shared by
+//! outgoing and incoming sessions.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 
 use crate::i18n::{tr, trf};
-use crate::tools::SessionTools;
+use crate::tools::{FileTransferItem, SessionTools, TransferState};
 
 pub struct ChatPanel {
     pub root: gtk::Box,
@@ -17,6 +19,9 @@ pub struct ChatPanel {
     error: gtk::Label,
     entry: gtk::Entry,
     send: gtk::Button,
+    attach: gtk::Button,
+    files: gtk::Box,
+    files_scroller: gtk::ScrolledWindow,
     empty: gtk::Label,
     peer_name: std::cell::RefCell<String>,
     rendered: std::cell::Cell<usize>,
@@ -82,11 +87,29 @@ impl ChatPanel {
         error.set_visible(false);
         root.append(&error);
 
+        // File transfers of this session, newest last, above the composer.
+        let files = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        files.set_margin_start(12);
+        files.set_margin_end(12);
+        files.set_margin_top(6);
+        let files_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(240)
+            .child(&files)
+            .visible(false)
+            .build();
+        root.append(&files_scroller);
+
         let composer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         composer.set_margin_start(12);
         composer.set_margin_end(12);
         composer.set_margin_top(6);
         composer.set_margin_bottom(12);
+        let attach = gtk::Button::from_icon_name("mail-attachment-symbolic");
+        attach.add_css_class("flat");
+        attach.set_tooltip_text(Some(&tr("Send a file…")));
+        composer.append(&attach);
         let entry = gtk::Entry::new();
         entry.set_placeholder_text(Some(&tr("Message")));
         entry.set_hexpand(true);
@@ -106,6 +129,9 @@ impl ChatPanel {
             error,
             entry,
             send,
+            attach,
+            files,
+            files_scroller,
             empty,
             peer_name: std::cell::RefCell::new(String::new()),
             rendered: std::cell::Cell::new(0),
@@ -129,6 +155,17 @@ impl ChatPanel {
         panel.send.connect_clicked(move |_| submit());
         let t = tools.clone();
         panel.entry.connect_changed(move |entry| t.draft_changed(entry.text().is_empty()));
+        let t = Rc::downgrade(tools);
+        panel.attach.connect_clicked(move |button| {
+            let Some(tools) = t.upgrade() else { return };
+            let dialog = gtk::FileDialog::builder().title(tr("Send a file")).modal(true).build();
+            let window = button.root().and_downcast::<gtk::Window>();
+            dialog.open(window.as_ref(), gio::Cancellable::NONE, move |result| {
+                if let Some(path) = result.ok().and_then(|file| file.path()) {
+                    tools.send_file(&path);
+                }
+            });
+        });
 
         // Listeners live inside `tools`; holding it strongly here would keep
         // every closed session's chat and clipboard state alive.
@@ -184,7 +221,123 @@ impl ChatPanel {
         let active = tools.is_active();
         self.entry.set_sensitive(active);
         self.send.set_sensitive(active && !tools.is_sending());
+        self.attach.set_visible(tools.file_transfer_available());
+
+        while let Some(child) = self.files.first_child() {
+            self.files.remove(&child);
+        }
+        let transfers = tools.transfers();
+        self.files_scroller.set_visible(!transfers.is_empty());
+        for item in &transfers {
+            self.files.append(&transfer_row(item, tools));
+        }
     }
+}
+
+/// Where received files are saved: the Downloads folder, else home.
+fn received_files_folder() -> PathBuf {
+    glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(glib::home_dir)
+}
+
+fn transfer_row(item: &FileTransferItem, tools: &Rc<SessionTools>) -> gtk::Widget {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    card.add_css_class("card");
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    top.set_margin_start(8);
+    top.set_margin_end(8);
+    top.set_margin_top(8);
+    let icon = gtk::Image::from_icon_name(if item.outgoing { "go-up-symbolic" } else { "go-down-symbolic" });
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text.set_hexpand(true);
+    let name = gtk::Label::new(Some(&item.name));
+    name.set_xalign(0.0);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    name.set_tooltip_text(Some(&item.name));
+    let size = glib::format_size(item.size);
+    let status_text = match &item.state {
+        TransferState::Offered => trf("The other computer wants to send this file ({}).", &[&size]),
+        TransferState::Waiting => trf("Waiting for the other computer to accept ({}).", &[&size]),
+        TransferState::Transferring => trf("{} of {}", &[&glib::format_size(item.bytes), &size]),
+        TransferState::Completed if item.outgoing => trf("Sent ({}).", &[&size]),
+        TransferState::Completed => trf("Saved to {}", &[&item.location.as_ref().map(|p| p.display().to_string()).unwrap_or_default()]),
+        TransferState::Canceled => tr("Canceled."),
+        TransferState::Failed(reason) => reason.clone(),
+    };
+    let status = gtk::Label::new(Some(&status_text));
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    status.add_css_class("caption");
+    status.add_css_class(if matches!(item.state, TransferState::Failed(_)) { "error" } else { "dim-label" });
+    text.append(&name);
+    text.append(&status);
+    top.append(&icon);
+    top.append(&text);
+    card.append(&top);
+
+    if matches!(item.state, TransferState::Transferring | TransferState::Waiting) {
+        let bar = gtk::ProgressBar::new();
+        bar.set_fraction(item.fraction());
+        bar.set_margin_start(8);
+        bar.set_margin_end(8);
+        card.append(&bar);
+    }
+
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    buttons.set_halign(gtk::Align::End);
+    buttons.set_margin_start(8);
+    buttons.set_margin_end(8);
+    buttons.set_margin_bottom(8);
+    let weak = Rc::downgrade(tools);
+    let id = item.id.clone();
+    match &item.state {
+        TransferState::Offered => {
+            let decline = gtk::Button::with_label(&tr("Decline"));
+            let (w, i) = (weak.clone(), id.clone());
+            decline.connect_clicked(move |_| {
+                if let Some(tools) = w.upgrade() {
+                    tools.cancel_file(&i);
+                }
+            });
+            let save = gtk::Button::with_label(&tr("Save"));
+            save.add_css_class("suggested-action");
+            save.set_tooltip_text(Some(&trf("Saves to {}", &[&received_files_folder().display().to_string()])));
+            save.connect_clicked(move |_| {
+                if let Some(tools) = weak.upgrade() {
+                    tools.accept_file(&id, &received_files_folder());
+                }
+            });
+            buttons.append(&decline);
+            buttons.append(&save);
+        }
+        TransferState::Waiting | TransferState::Transferring => {
+            let cancel = gtk::Button::with_label(&tr("Cancel"));
+            cancel.connect_clicked(move |_| {
+                if let Some(tools) = weak.upgrade() {
+                    tools.cancel_file(&id);
+                }
+            });
+            buttons.append(&cancel);
+        }
+        TransferState::Completed if !item.outgoing => {
+            if let Some(location) = item.location.clone() {
+                let open = gtk::Button::with_label(&tr("Show in folder"));
+                open.connect_clicked(move |button| {
+                    let window = button.root().and_downcast::<gtk::Window>();
+                    gtk::FileLauncher::new(Some(&gio::File::for_path(&location)))
+                        .open_containing_folder(window.as_ref(), gio::Cancellable::NONE, |_| {});
+                });
+                buttons.append(&open);
+            }
+        }
+        _ => {}
+    }
+    if buttons.first_child().is_some() {
+        card.append(&buttons);
+    } else {
+        top.set_margin_bottom(8);
+    }
+    card.upcast()
 }
 
 fn bubble(text: &str, outgoing: bool, time: &str) -> gtk::Widget {
