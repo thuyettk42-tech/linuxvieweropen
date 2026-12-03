@@ -1,6 +1,6 @@
 # Arch Linux package built from this source tree:  cd packaging && makepkg -si
 pkgname=linuxviewer
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc="UltraViewer-compatible remote desktop client for Linux"
 url='https://github.com/thuyettk42-tech/linuxvieweropen'
