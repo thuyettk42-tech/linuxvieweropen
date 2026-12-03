@@ -546,6 +546,13 @@ fn remote_commands_and_monitors() {
     let region = monitors[1].region(-1280, 0, 3200, 1080).unwrap();
     assert_eq!(region, ScreenRegion::new(0, 0, 1280, 1024));
     assert!(RemoteControlCommands::monitors(b"0:0:1920:1080").is_err());
+    // Captured from a two-monitor UltraViewer 6.6.113 host: a fifth field.
+    let windows = RemoteControlCommands::monitors(b"-1024:0:0:1280:0|0:0:1920:1200:-1|").unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!((windows[0].index, windows[0].left, windows[0].width(), windows[0].height()), (1, -1024, 1024, 1280));
+    assert_eq!((windows[1].index, windows[1].left, windows[1].width(), windows[1].height()), (2, 0, 1920, 1200));
+    assert!(RemoteControlCommands::monitors(b"0:0:1920:1080:x|").is_err());
+    assert!(RemoteControlCommands::monitors(b"0:0:1920:1080:0:0|").is_err());
     let request = RemoteControlCommands::decode_side_switch_request(b"54|||123456789|||pass word").unwrap().unwrap();
     assert_eq!(request.claimed_id, "123456789");
 }

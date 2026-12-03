@@ -157,7 +157,10 @@ impl RemoteControlCommands {
             .enumerate()
             .map(|(index, record)| {
                 let fields: Vec<&str> = record.split(':').collect();
-                if fields.len() != 4 {
+                // UltraViewer 6.6.113 appends a fifth field per monitor
+                // (-1 on the primary one, a .NET True); only the rectangle
+                // is used, but the extra field must still be a number.
+                if fields.len() != 4 && fields.len() != 5 {
                     return Err(CommandError::MalformedMonitorInformation);
                 }
                 let numbers: Vec<i32> = fields
