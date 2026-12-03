@@ -858,6 +858,7 @@ impl Actor {
             self.emit(SessionEvent::CaptchaRequired(challenge)).await?;
         } else if self.phase == Phase::Registering && payload.starts_with(b"3:") {
             let reply = ClientRegistrationReply::parse(&payload)?;
+            crate::note_registration(&reply);
             self.command_keepalive_at = Some(Instant::now() + COMMAND_KEEPALIVE);
             self.registered(reply).await?;
         } else if self.phase == Phase::Lookup && payload.starts_with(b"8:") {

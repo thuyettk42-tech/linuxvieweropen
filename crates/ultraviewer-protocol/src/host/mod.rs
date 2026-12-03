@@ -805,6 +805,7 @@ impl HostActor {
             self.emit(HostEvent::CaptchaRequired(challenge)).await;
         } else if tag == "3" && !self.registered {
             let reply = ClientRegistrationReply::parse(payload)?;
+            crate::note_registration(&reply);
             self.default_relay_addresses = reply.ping_list().to_string();
             self.default_relay_hostnames = reply.ping_host_name_list().to_string();
             self.registration_reply = Some(reply.clone());

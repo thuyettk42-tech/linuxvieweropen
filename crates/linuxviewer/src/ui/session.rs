@@ -12,7 +12,7 @@ use super::capture::{self, Capture, RecordOptions, Recorder};
 use super::chat::{clipboard_button, ChatPanel};
 use crate::i18n::{tr, trf};
 use crate::settings;
-use crate::viewer::model::{format_id, Change, ImageQuality, Phase, ViewerModel};
+use crate::viewer::model::{format_id, newer_ultraviewer, Change, ImageQuality, Phase, ViewerModel};
 use crate::viewer::screen::{Crop, CursorDraw, RemoteScreen};
 
 pub struct SessionPage {
@@ -20,6 +20,14 @@ pub struct SessionPage {
     model: Rc<ViewerModel>,
     screen: RemoteScreen,
     peer_label: gtk::Label,
+    /// "UltraViewer compatible", or the other computer's UltraViewer version.
+    subtitle: gtk::Label,
+    /// Shown when the other computer runs an older UltraViewer.
+    version_notice: gtk::Revealer,
+    version_label: gtk::Label,
+    /// Version whose notice was closed or answered, so it stays closed
+    /// across reconnects to the same computer.
+    version_dismissed: RefCell<Option<String>>,
     control: gtk::Switch,
     updating: Cell<bool>,
     /// Serial of the frame last given to the screen; a gap means skipped frames.
@@ -223,8 +231,33 @@ impl SessionPage {
         show_toolbar.set_visible(false);
         overlay.add_overlay(&show_toolbar);
 
+        // ---------------------------------------------------- version notice
+        let version_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        version_bar.add_css_class("version-notice");
+        let version_icon = gtk::Image::from_icon_name("software-update-available-symbolic");
+        version_bar.append(&version_icon);
+        let version_label = gtk::Label::new(None);
+        version_label.set_wrap(true);
+        version_label.set_xalign(0.0);
+        version_label.set_hexpand(true);
+        version_bar.append(&version_label);
+        let remind = gtk::Button::with_label(&tr("Ask to update"));
+        remind.add_css_class("pill");
+        remind.add_css_class("suggested-action");
+        remind.set_valign(gtk::Align::Center);
+        remind.set_tooltip_text(Some(&tr("Send the other computer a chat message asking to update UltraViewer")));
+        version_bar.append(&remind);
+        let close_notice = gtk::Button::from_icon_name("window-close-symbolic");
+        close_notice.add_css_class("flat");
+        close_notice.add_css_class("circular");
+        close_notice.set_valign(gtk::Align::Center);
+        close_notice.set_tooltip_text(Some(&tr("Close")));
+        version_bar.append(&close_notice);
+        let version_notice = gtk::Revealer::builder().child(&version_bar).reveal_child(false).build();
+
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&toolbar_revealer);
+        content.append(&version_notice);
         content.append(&overlay);
 
         let root = adw::OverlaySplitView::new();
@@ -251,6 +284,10 @@ impl SessionPage {
             model: model.clone(),
             screen,
             peer_label,
+            subtitle,
+            version_notice,
+            version_label,
+            version_dismissed: RefCell::new(None),
             control,
             updating: Cell::new(false),
             last_frame_serial: Cell::new(0),
@@ -292,6 +329,18 @@ impl SessionPage {
         });
         let m = model.clone();
         disconnect.connect_clicked(move |_| m.disconnect());
+        let weak = Rc::downgrade(&page);
+        close_notice.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.dismiss_version_notice();
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        remind.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.ask_to_update();
+            }
+        });
         let weak = Rc::downgrade(&page);
         hide.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade() {
@@ -533,6 +582,7 @@ impl SessionPage {
         let title = info.as_ref().map(|i| i.title()).unwrap_or_else(|| format_id(&self.model.partner_id()));
         self.peer_label.set_text(&title);
         self.chat.set_peer_name(&title);
+        self.refresh_version(info.as_ref().map(|i| i.version.as_str()), connected);
         let allows = info.as_ref().is_some_and(|i| i.allows_remote_input);
         let control = self.model.control_enabled();
         self.control.set_active(control);
@@ -629,6 +679,43 @@ impl SessionPage {
     fn current_capture(&self) -> Option<Capture> {
         let frame = self.model.frame()?;
         Some(Capture::from_frame(frame.bitmap.width, frame.bitmap.height, &frame.bitmap.bgra, self.model.selected_region()))
+    }
+
+    /// Subtitle with the other computer's UltraViewer version, and the
+    /// notice when that version is older than the newest one known.
+    fn refresh_version(&self, version: Option<&str>, connected: bool) {
+        let version = version.filter(|v| !v.is_empty());
+        match version {
+            Some(version) => self.subtitle.set_text(&trf("UltraViewer {}", &[version])),
+            None => self.subtitle.set_text(&tr("UltraViewer compatible")),
+        }
+        let latest = version.and_then(newer_ultraviewer);
+        let dismissed = self.version_dismissed.borrow().as_deref() == version;
+        if let (Some(version), Some(latest)) = (version, latest) {
+            self.version_label.set_text(&trf(
+                "The other computer runs UltraViewer {}, older than {}. Some features may not work until it is updated.",
+                &[version, latest],
+            ));
+        }
+        self.version_notice.set_reveal_child(connected && latest.is_some() && !dismissed);
+    }
+
+    fn dismiss_version_notice(&self) {
+        let version = self.model.info().map(|i| i.version);
+        *self.version_dismissed.borrow_mut() = version;
+        self.version_notice.set_reveal_child(false);
+    }
+
+    /// Sends the customer a chat message asking them to update UltraViewer.
+    fn ask_to_update(&self) {
+        let Some(info) = self.model.info() else { return };
+        let Some(latest) = newer_ultraviewer(&info.version) else { return };
+        self.model.tools.send_chat(trf(
+            "Your UltraViewer ({}) is out of date. Please update it to version {} or newer from https://ultraviewer.net so remote support keeps working smoothly.",
+            &[&info.version, latest],
+        ));
+        self.dismiss_version_notice();
+        (self.toast)(tr("Update request sent in chat"));
     }
 
     fn peer_title(&self) -> String {

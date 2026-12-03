@@ -422,6 +422,16 @@ static VIETNAMESE: &[(&str, &str)] = &[
     // About
     ("An independent Linux client for UltraViewer interoperability, ported from MacViewer.", "Ứng dụng Linux độc lập, tương thích với UltraViewer, port từ MacViewer."),
     ("Ported from", "Port từ"),
+    // UltraViewer version of the other computer
+    ("UltraViewer {}", "UltraViewer {}"),
+    ("Ask to update", "Nhắc cập nhật"),
+    ("Send the other computer a chat message asking to update UltraViewer", "Gửi tin nhắn chat nhắc máy kia cập nhật UltraViewer"),
+    ("The other computer runs UltraViewer {}, older than {}. Some features may not work until it is updated.", "Máy kia đang dùng UltraViewer {}, cũ hơn bản {}. Một số tính năng có thể không hoạt động cho tới khi cập nhật."),
+    ("Your UltraViewer ({}) is out of date. Please update it to version {} or newer from https://ultraviewer.net so remote support keeps working smoothly.", "UltraViewer trên máy bạn ({}) đã cũ. Vui lòng cập nhật lên bản {} trở lên tại https://ultraviewer.net để việc hỗ trợ từ xa ổn định hơn."),
+    ("Update request sent in chat", "Đã gửi lời nhắc cập nhật qua chat"),
+    ("Close", "Đóng"),
+    ("UltraViewer's server reports that this LinuxViewer is out of date. Connections may stop working; install the newest LinuxViewer as soon as it is released.", "Server UltraViewer báo phiên bản LinuxViewer này đã cũ. Kết nối có thể ngừng hoạt động; hãy cài bản LinuxViewer mới nhất ngay khi có."),
+    ("Releases", "Trang tải về"),
     ("LinuxViewer is an independent implementation and not an official UltraViewer product. Only connect to computers you are authorized to access.", "LinuxViewer là bản triển khai độc lập, không phải sản phẩm chính thức của UltraViewer. Chỉ kết nối tới những máy tính bạn được phép truy cập."),
     // Updates
     ("Download", "Tải về"),

@@ -41,6 +41,8 @@ pub enum ImageQuality {
 pub struct RemoteInfo {
     pub partner_id: String,
     pub display_name: Option<String>,
+    /// UltraViewer version the other computer reported, such as "6.6.113".
+    pub version: String,
     pub allows_remote_input: bool,
     pub monitors: Vec<RemoteMonitor>,
     pub virtual_left: i32,
@@ -1241,10 +1243,18 @@ impl ViewerModel {
     }
 }
 
+/// The newest UltraViewer this build knows of, when `version` (the other
+/// computer's) is older than it; unreadable versions are never called old.
+pub fn newer_ultraviewer(version: &str) -> Option<&'static str> {
+    let latest = ultraviewer_protocol::CLIENT_VERSION;
+    crate::update::is_newer(latest, version).then_some(latest)
+}
+
 fn remote_info(partner_id: &str, peer: &PeerSummary) -> RemoteInfo {
     RemoteInfo {
         partner_id: partner_id.to_string(),
         display_name: peer.display_name.clone(),
+        version: peer.version.clone(),
         allows_remote_input: peer.allows_remote_input,
         monitors: peer.monitors.clone(),
         virtual_left: peer.virtual_left,
@@ -1258,6 +1268,17 @@ fn remote_info(partner_id: &str, peer: &PeerSummary) -> RemoteInfo {
 mod tests {
     use super::*;
     use ultraviewer_protocol::transport::TransportError;
+
+    #[test]
+    fn older_ultraviewer_versions_are_reported() {
+        let latest = ultraviewer_protocol::CLIENT_VERSION;
+        assert_eq!(newer_ultraviewer("6.6.113"), Some(latest));
+        assert_eq!(newer_ultraviewer("6.5.200"), Some(latest));
+        assert_eq!(newer_ultraviewer(latest), None);
+        assert_eq!(newer_ultraviewer("6.7.0"), None);
+        assert_eq!(newer_ultraviewer(""), None);
+        assert_eq!(newer_ultraviewer("6.6"), None);
+    }
 
     #[test]
     fn reconnect_delays_grow_and_then_stop() {

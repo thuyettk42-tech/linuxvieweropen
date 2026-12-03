@@ -30,6 +30,8 @@ pub struct MainWindow {
     stack: gtk::Stack,
     toasts: adw::ToastOverlay,
     update_banner: adw::Banner,
+    /// Shown once UltraViewer's server calls this client's version old.
+    outdated_banner: adw::Banner,
     update_url: RefCell<String>,
     session: RefCell<Option<Rc<SessionPage>>>,
     /// Narrow window: session toolbars hide their labels. One window-wide
@@ -340,9 +342,14 @@ impl MainWindow {
 
         let update_banner = adw::Banner::new("");
         update_banner.set_button_label(Some(&tr("Download")));
+        let outdated_banner = adw::Banner::new(&tr(
+            "UltraViewer's server reports that this LinuxViewer is out of date. Connections may stop working; install the newest LinuxViewer as soon as it is released.",
+        ));
+        outdated_banner.set_button_label(Some(&tr("Releases")));
         let home = adw::ToolbarView::new();
         home.add_top_bar(&header);
         home.add_top_bar(&update_banner);
+        home.add_top_bar(&outdated_banner);
         home.set_content(Some(&host_chat_split));
 
         let stack = gtk::Stack::new();
@@ -369,6 +376,7 @@ impl MainWindow {
             stack,
             toasts,
             update_banner,
+            outdated_banner,
             update_url: RefCell::new(crate::update::RELEASES_PAGE.into()),
             session: RefCell::new(None),
             compact_toolbar: Cell::new(false),
@@ -410,6 +418,23 @@ impl MainWindow {
             captcha_window: RefCell::new(None),
             host_chat_split,
             host_chat_panel,
+        });
+        let weak = Rc::downgrade(&this);
+        this.outdated_banner.connect_button_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                open_uri(Some(&this.window), crate::update::RELEASES_PAGE);
+            }
+        });
+        // The flag is set by any registration, viewer or host; checking it is
+        // one atomic load, so a slow poll beats wiring an event through both.
+        let weak = Rc::downgrade(&this);
+        glib::timeout_add_seconds_local(3, move || {
+            let Some(this) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if ultraviewer_protocol::server_reports_outdated_client() {
+                this.outdated_banner.set_revealed(true);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
         });
         let weak = Rc::downgrade(&this);
         this.update_banner.connect_button_clicked(move |_| {
