@@ -1,5 +1,7 @@
 //! Main window: home dashboard (connect/share cards, recent computers) and
-//! the remote session page.
+//! the session page while a connection is being made. Once connected, each
+//! session moves to a window of its own, as UltraViewer does, so several
+//! computers can be watched side by side.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -19,7 +21,7 @@ use crate::viewer::model::{format_id, normalize_id, Change, CommandPortProvider,
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
-    /// The session being set up or shown; earlier connected sessions move to `detached`.
+    /// The session being set up here; connected sessions move to `detached`.
     viewer: RefCell<Rc<ViewerModel>>,
     /// Connected sessions that keep running while a new connection is made.
     detached: RefCell<Vec<Detached>>,
@@ -78,11 +80,11 @@ pub struct MainWindow {
     host_chat_panel: Rc<ChatPanel>,
 }
 
-/// A session that was moved out of the way so another one can be started.
+/// A connected session shown in its own window.
 struct Detached {
     model: Rc<ViewerModel>,
     page: Rc<SessionPage>,
-    child_name: String,
+    window: adw::ApplicationWindow,
 }
 
 impl MainWindow {
@@ -426,7 +428,7 @@ impl MainWindow {
         let weak = Rc::downgrade(&this);
         this.stack.connect_visible_child_name_notify(move |_| {
             if let Some(this) = weak.upgrade() {
-                this.update_clipboard_foreground();
+                this.main_window_focus_changed();
             }
         });
         this.build_session_page();
@@ -443,26 +445,31 @@ impl MainWindow {
         self.viewer.borrow().clone()
     }
 
+    /// Session windows have their own breakpoint; this covers the page that
+    /// is still in the main window.
     fn set_compact_toolbar(&self, compact: bool) {
         self.compact_toolbar.set(compact);
-        let pages = self.session.borrow().iter().cloned()
-            .chain(self.detached.borrow().iter().map(|d| d.page.clone()))
-            .collect::<Vec<_>>();
-        for page in pages {
+        if let Some(page) = self.session.borrow().as_ref() {
             for label in &page.compact_labels {
                 label.set_visible(!compact);
             }
         }
     }
 
-    /// Only the session on screen receives text copied on this computer, so a
-    /// copy made while helping one customer never reaches another.
-    fn update_clipboard_foreground(&self) {
-        let visible = self.stack.visible_child_name();
-        let visible = visible.as_deref();
-        self.viewer().tools.set_foreground(visible == Some("session"));
+    /// Text copied on this computer goes only to the session last used, so a
+    /// copy made while helping one customer never reaches another. Focus
+    /// moving to another app (to copy something) keeps that session.
+    fn set_clipboard_owner(&self, owner: &Rc<ViewerModel>) {
+        let current = self.viewer();
+        current.tools.set_foreground(Rc::ptr_eq(&current, owner));
         for detached in self.detached.borrow().iter() {
-            detached.model.tools.set_foreground(visible == Some(detached.child_name.as_str()));
+            detached.model.tools.set_foreground(Rc::ptr_eq(&detached.model, owner));
+        }
+    }
+
+    fn main_window_focus_changed(&self) {
+        if self.window.is_active() && self.stack.visible_child_name().as_deref() == Some("session") {
+            self.set_clipboard_owner(&self.viewer());
         }
     }
 
@@ -494,8 +501,8 @@ impl MainWindow {
         });
     }
 
-    /// Moves the connected session out of the way (it keeps running) so a
-    /// new connection can be made from the home page.
+    /// Moves the connected session into a window of its own (it keeps
+    /// running) and gets the main window ready for the next connection.
     fn detach_current(self: &Rc<Self>) {
         let old = self.viewer();
         if old.phase() != Phase::Connected {
@@ -504,11 +511,13 @@ impl MainWindow {
         let Some(page) = self.session.borrow_mut().take() else { return };
         old.release_remote_input();
         old.clear_command_port_provider();
-        let number = self.detached_counter.get() + 1;
-        self.detached_counter.set(number);
-        let child_name = format!("session-{number}");
-        self.stack.page(&page.root).set_property("name", child_name.as_str());
-        self.detached.borrow_mut().push(Detached { model: old, page, child_name });
+        self.detached_counter.set(self.detached_counter.get() + 1);
+        if self.window.is_fullscreen() {
+            self.window.unfullscreen();
+        }
+        self.stack.remove(&page.root);
+        let window = self.session_window(&old, &page);
+        self.detached.borrow_mut().push(Detached { model: old.clone(), page, window: window.clone() });
 
         let fresh = ViewerModel::new();
         fresh.set_command_port_provider(self.command_port_provider());
@@ -516,16 +525,74 @@ impl MainWindow {
         self.bind_viewer(&fresh);
         self.build_session_page();
         self.stack.set_visible_child_name("home");
-        // Renaming the page does not notify, so recompute explicitly.
-        self.update_clipboard_foreground();
+        self.set_clipboard_owner(&old);
         self.refresh_viewer();
         self.refresh_sessions();
-        self.id_entry.grab_focus();
+        window.present();
+    }
+
+    /// A window holding one connected session. Closing it ends that session.
+    fn session_window(self: &Rc<Self>, model: &Rc<ViewerModel>, page: &Rc<SessionPage>) -> adw::ApplicationWindow {
+        let title = model.info().map(|i| i.title()).unwrap_or_else(|| format_id(&model.partner_id()));
+        let window = adw::ApplicationWindow::builder()
+            .title(format!("{title} - LinuxViewer"))
+            .default_width(1280)
+            .default_height(800)
+            .build();
+        if let Some(app) = self.window.application() {
+            window.set_application(Some(&app));
+        }
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&page.root));
+        window.set_content(Some(&toasts));
+
+        // Narrow windows hide the toolbar labels, per window.
+        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 1100.0, adw::LengthUnit::Sp));
+        for label in &page.compact_labels {
+            label.set_visible(true);
+            compact.add_setter(label, "visible", Some(&false.to_value()));
+        }
+        window.add_breakpoint(compact);
+
+        let fullscreen = gio::SimpleAction::new("fullscreen", None);
+        let w = window.clone();
+        fullscreen.connect_activate(move |_, _| {
+            if w.is_fullscreen() {
+                w.unfullscreen();
+            } else {
+                w.fullscreen();
+            }
+        });
+        window.add_action(&fullscreen);
+
+        let weak = Rc::downgrade(self);
+        let owner = Rc::downgrade(model);
+        window.connect_is_active_notify(move |window| {
+            let (Some(this), Some(model)) = (weak.upgrade(), owner.upgrade()) else { return };
+            if window.is_active() {
+                this.set_clipboard_owner(&model);
+            } else {
+                model.release_remote_input();
+            }
+        });
+        let closing = Rc::downgrade(model);
+        window.connect_close_request(move |window| {
+            // Hidden now; destroyed once the session has said goodbye.
+            window.set_visible(false);
+            if let Some(model) = closing.upgrade() {
+                model.disconnect();
+            }
+            glib::Propagation::Stop
+        });
+        window
     }
 
     /// A session that is no longer the current one changed state.
     fn detached_changed(self: &Rc<Self>, model: &Rc<ViewerModel>) {
         if !matches!(model.phase(), Phase::Disconnected | Phase::Idle) {
+            if let (Some(entry), Some(info)) = (self.detached.borrow().iter().find(|d| Rc::ptr_eq(&d.model, model)), model.info()) {
+                entry.window.set_title(Some(&format!("{} - LinuxViewer", info.title())));
+            }
             self.refresh_sessions();
             return;
         }
@@ -538,13 +605,7 @@ impl MainWindow {
                 detached.iter().position(|d| Rc::ptr_eq(&d.model, &model)).map(|index| detached.remove(index))
             };
             let Some(entry) = removed else { return };
-            if this.stack.visible_child_name().as_deref() == Some(entry.child_name.as_str()) {
-                this.stack.set_visible_child_name("home");
-                if this.window.is_fullscreen() {
-                    this.window.unfullscreen();
-                }
-            }
-            this.stack.remove(&entry.page.root);
+            entry.window.destroy();
             let mut text = format!("{}: {}", format_id(&model.partner_id()), model.status());
             if let Some(error) = model.error() {
                 text.push(' ');
@@ -559,9 +620,9 @@ impl MainWindow {
         while let Some(child) = self.sessions_list.first_child() {
             self.sessions_list.remove(&child);
         }
-        let entries: Vec<(Rc<ViewerModel>, String)> = self.detached.borrow().iter().map(|d| (d.model.clone(), d.child_name.clone())).collect();
+        let entries: Vec<(Rc<ViewerModel>, adw::ApplicationWindow)> = self.detached.borrow().iter().map(|d| (d.model.clone(), d.window.clone())).collect();
         self.sessions_group.set_visible(!entries.is_empty());
-        for (model, child_name) in entries {
+        for (model, window) in entries {
             let row = adw::ActionRow::new();
             row.set_title(&model.info().map(|i| i.title()).unwrap_or_else(|| format_id(&model.partner_id())));
             row.set_subtitle(&model.status());
@@ -578,12 +639,7 @@ impl MainWindow {
             close.set_valign(gtk::Align::Center);
             row.add_suffix(&open);
             row.add_suffix(&close);
-            let weak = Rc::downgrade(self);
-            open.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.stack.set_visible_child_name(&child_name);
-                }
-            });
+            open.connect_clicked(move |_| window.present());
             close.connect_clicked(move |_| model.disconnect());
             self.sessions_list.append(&row);
         }
@@ -603,12 +659,24 @@ impl MainWindow {
             home_model.release_remote_input();
             if let Some(this) = weak.upgrade() {
                 this.stack.set_visible_child_name("home");
+                this.window.present();
             }
         });
+        // Toasts go to the window the page is in: the main window while
+        // connecting, the session's own window afterwards.
+        let page_root: Rc<RefCell<glib::WeakRef<gtk::Widget>>> = Rc::new(RefCell::new(glib::WeakRef::new()));
         let weak = Rc::downgrade(self);
+        let root = page_root.clone();
         let toast: Rc<dyn Fn(String)> = Rc::new(move |text| {
-            if let Some(this) = weak.upgrade() {
-                this.toast(&text);
+            let overlay = root.borrow().upgrade().and_then(|w| w.ancestor(adw::ToastOverlay::static_type())).and_downcast::<adw::ToastOverlay>();
+            match (overlay, weak.upgrade()) {
+                (Some(overlay), _) => {
+                    let toast = adw::Toast::new(&text);
+                    toast.set_timeout(4);
+                    overlay.add_toast(toast);
+                }
+                (None, Some(this)) => this.toast(&text),
+                (None, None) => {}
             }
         });
         let weak = Rc::downgrade(self);
@@ -619,6 +687,7 @@ impl MainWindow {
             }
         });
         let page = SessionPage::new(model, on_home, toast, on_switch_sides);
+        page_root.borrow().set(Some(page.root.upcast_ref::<gtk::Widget>()));
         self.stack.add_named(&page.root, Some("session"));
         for label in &page.compact_labels {
             label.set_visible(!self.compact_toolbar.get());
@@ -869,6 +938,7 @@ impl MainWindow {
                 if !window.is_active() {
                     this.viewer().release_remote_input();
                 }
+                this.main_window_focus_changed();
             }
         });
         // Window actions.
@@ -930,7 +1000,12 @@ impl MainWindow {
                     }
                 }
             }
-            Phase::Connected => {}
+            Phase::Connected => {
+                // Connected: give the session its own window, as UltraViewer
+                // does, and free the main window for the next connection.
+                let this = self.clone();
+                glib::idle_add_local_once(move || this.detach_current());
+            }
         }
         self.updating.set(false);
         self.refresh_recent();
