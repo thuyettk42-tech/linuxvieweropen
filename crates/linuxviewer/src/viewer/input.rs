@@ -359,9 +359,11 @@ impl RemoteInputEncoder {
                     return output;
                 }
                 // VK_PACKET carries one UTF-16 unit per down/up pair, as the
-                // Windows desktop sends for IME text.
+                // Windows desktop sends for IME text. Characters outside the
+                // BMP (emoji) go as their two surrogate units in order, which
+                // Windows recombines; encode_utf16 never yields a lone one.
                 for unit in text.encode_utf16() {
-                    if unit < 0x20 || (0xd800..=0xdfff).contains(&unit) {
+                    if unit < 0x20 {
                         continue;
                     }
                     for kind in [KeyboardKind::KeyDown, KeyboardKind::KeyUp] {
@@ -641,6 +643,13 @@ mod tests {
         assert_eq!(decode(&text), vec!["K1:e7:0000:7879", "K2:e7:0000:7879"]);
         let release = encoder.encode(&RemoteInput::ReleaseAll);
         assert_eq!(decode(&release), vec!["8|||514|||0|||2621471"]);
+    }
+
+    #[test]
+    fn emoji_goes_as_a_surrogate_pair() {
+        let mut encoder = RemoteInputEncoder::new(true);
+        let text = encoder.encode(&RemoteInput::Text("🙂".into()));
+        assert_eq!(decode(&text), vec!["K1:e7:0000:55357", "K2:e7:0000:55357", "K1:e7:0000:56898", "K2:e7:0000:56898"]);
     }
 
     #[test]

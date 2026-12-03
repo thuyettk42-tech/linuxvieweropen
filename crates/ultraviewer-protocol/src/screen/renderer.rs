@@ -62,6 +62,9 @@ pub struct ModernScreenRenderer {
     pub limits: ModernScreenLimits,
     /// Top-down opaque BGRA32, separate from the converter buffer.
     main_pixels: Vec<u8>,
+    /// Frames handed out by bitmap(). One the viewer has dropped is reused, so
+    /// a frame costs a copy but no fresh 8-12 MB allocation and page faults.
+    published: Vec<Arc<Vec<u8>>>,
     /// Bottom-up RGB555 with DWORD row stride.
     temporary: ScreenRectangleBuffer,
     cache: HashMap<i32, CachedRectangle>,
@@ -105,6 +108,7 @@ impl ModernScreenRenderer {
             last_frame_number,
             limits,
             main_pixels: opaque_black(width, height),
+            published: Vec::new(),
             temporary,
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
@@ -142,8 +146,28 @@ impl ModernScreenRenderer {
         &self.main_pixels
     }
 
-    pub fn bitmap(&self) -> ModernScreenBitmap {
-        ModernScreenBitmap { width: self.width, height: self.height, bgra: Arc::new(self.main_pixels.clone()) }
+    pub fn bitmap(&mut self) -> ModernScreenBitmap {
+        const KEPT: usize = 3;
+        let free = self.published.iter().position(|buffer| Arc::strong_count(buffer) == 1 && Arc::weak_count(buffer) == 0);
+        let bgra = match free {
+            Some(index) => {
+                let mut buffer = self.published.remove(index);
+                let target = Arc::get_mut(&mut buffer).expect("unshared buffer");
+                if target.len() == self.main_pixels.len() {
+                    target.copy_from_slice(&self.main_pixels);
+                } else {
+                    target.clear();
+                    target.extend_from_slice(&self.main_pixels);
+                }
+                buffer
+            }
+            None => Arc::new(self.main_pixels.clone()),
+        };
+        self.published.push(bgra.clone());
+        if self.published.len() > KEPT {
+            self.published.remove(0);
+        }
+        ModernScreenBitmap { width: self.width, height: self.height, bgra }
     }
 
     /// Bounding box (x, y, width, height) of pixels changed since the last call.

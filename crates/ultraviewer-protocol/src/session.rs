@@ -1087,7 +1087,13 @@ impl Actor {
                 // route without throwing away a still healthy relay renderer.
                 if was_login && self.relay_ready {
                     if self.phase == Phase::Login {
-                        self.arm_deadline();
+                        // Same allowance as a relay-first login: the person at
+                        // the remote computer may still have to accept.
+                        if self.diagnostics.peer_accepted {
+                            self.arm_deadline();
+                        } else {
+                            self.deadline = Some(Instant::now() + Duration::from_secs(60));
+                        }
                     }
                     let mode = if self.diagnostics.peer_accepted { -1 } else { 0 };
                     if let Err(error) = self.login(mode, false, Some(PeerSource::Relay)).await {

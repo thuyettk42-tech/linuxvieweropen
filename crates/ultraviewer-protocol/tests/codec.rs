@@ -752,6 +752,23 @@ fn new_renderer_reports_the_whole_screen_changed_once() {
 }
 
 #[test]
+fn reused_frame_buffers_hold_the_current_pixels() {
+    let mut r = renderer(32, 1, 16);
+    let held = r.bitmap();
+    let dropped = r.bitmap();
+    drop(dropped);
+    r.apply(&Parts { rectangles: vec![0, 0, 32, 1], pixels: words(&[0x7c00; 32]), ..Default::default() }.message()).unwrap();
+    // The dropped buffer is reused; the one still held is left untouched.
+    let next = r.bitmap();
+    assert_eq!(next.bgra.as_slice(), r.pixels());
+    assert_ne!(held.bgra.as_slice(), r.pixels());
+    for _ in 0..10 {
+        let frame = r.bitmap();
+        assert_eq!(frame.bgra.as_slice(), r.pixels());
+    }
+}
+
+#[test]
 fn reset_baseline_accepts_signed_first_frame() {
     assert_eq!(ModernScreenRenderer::RESET_FRAME_NUMBER, 0x8000_0001u32 as i32);
     let mut r = ModernScreenRenderer::with_defaults(1, 1, 0, ModernScreenRenderer::RESET_FRAME_NUMBER).unwrap();

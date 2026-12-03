@@ -87,6 +87,10 @@ pub struct Connection {
     writer: WriteHalf<BoxStream>,
     reader: JoinHandle<()>,
     pub address: String,
+    /// Set when a write failed or timed out, possibly part-way through a
+    /// frame. Anything written after it would be read with the wrong length
+    /// prefix, so later sends fail instead.
+    broken: bool,
 }
 
 impl Connection {
@@ -99,7 +103,10 @@ impl Connection {
     }
 
     pub async fn write_raw(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
-        match tokio::time::timeout(Self::WRITE_TIMEOUT, async {
+        if self.broken {
+            return Err(TransportError::Closed);
+        }
+        let result = match tokio::time::timeout(Self::WRITE_TIMEOUT, async {
             self.writer.write_all(bytes).await?;
             self.writer.flush().await
         })
@@ -107,7 +114,11 @@ impl Connection {
         {
             Ok(result) => result.map_err(TransportError::from),
             Err(_) => Err(TransportError::ConnectionTimedOut),
+        };
+        if result.is_err() {
+            self.broken = true;
         }
+        result
     }
 }
 
@@ -193,6 +204,7 @@ where
         writer: write_half,
         reader: tokio::spawn(async {}),
         address: format!("{}:{}", options.host, options.port),
+        broken: false,
     };
     if let Some(request) = &options.initial_request {
         connection.write_raw(request).await?;

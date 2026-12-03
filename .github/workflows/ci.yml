@@ -47,3 +47,21 @@ jobs:
       - name: Clippy
         continue-on-error: true
         run: cargo clippy --workspace --locked --no-default-features --features linuxviewer/captcha --message-format short -- -D warnings
+
+  app-default:
+    # Releases for Arch, Fedora and openSUSE use the default features
+    # (gtk_4_16: partial texture updates, newer libadwaita). Ubuntu 24.04 is
+    # too old for them, so build that configuration on Arch.
+    name: App (default features, Arch Linux)
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: System packages
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust clang pkgconf \
+            gtk4 libadwaita webkitgtk-6.0 openssl libjpeg-turbo libpulse libpipewire
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build -p linuxviewer --locked
+      - name: Test
+        run: cargo test -p linuxviewer --locked

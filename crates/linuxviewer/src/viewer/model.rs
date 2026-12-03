@@ -87,6 +87,9 @@ struct State {
     captcha: Option<CaptchaChallenge>,
     frame: Option<FrameUpdate>,
     queue: Option<Arc<InputQueue>>,
+    /// Tells the current input sender to release held keys when it stops
+    /// because its queue overflowed.
+    release_on_finish: Option<Arc<AtomicBool>>,
     encoder: Option<Arc<Mutex<RemoteInputEncoder>>>,
     allows_input: Arc<AtomicBool>,
     supports_binary_keyboard: bool,
@@ -189,6 +192,7 @@ impl ViewerModel {
                 captcha: None,
                 frame: None,
                 queue: None,
+                release_on_finish: None,
                 encoder: None,
                 allows_input: Arc::new(AtomicBool::new(false)),
                 supports_binary_keyboard: true,
@@ -699,8 +703,14 @@ impl ViewerModel {
     fn input_permission_changed(self: &Rc<Self>, allowed: bool) {
         let was_allowed = self.state.borrow().info.as_ref().is_some_and(|i| i.allows_remote_input);
         if !allowed {
+            // The queued release stays ordered after keys already being sent;
+            // a separate release could overtake an in-flight key press and
+            // leave that key held on Windows.
+            let queued = self.state.borrow().queue.as_ref().is_some_and(|q| !q.is_finished());
             self.enqueue(RemoteInput::ReleaseAll);
-            self.release_through_encoder();
+            if !queued {
+                self.release_through_encoder();
+            }
             self.state.borrow_mut().control_enabled = false;
         }
         if let Some(info) = self.state.borrow_mut().info.as_mut() {
@@ -951,10 +961,12 @@ impl ViewerModel {
             return;
         }
         if let Err(QueueError::Overflow) = queue.enqueue(input) {
-            // Keep the existing sender responsible for release after its
-            // in-flight write completes.
+            // The sender releases held keys itself once its in-flight write
+            // completes, so the release cannot overtake a key press.
+            if let Some(flag) = self.state.borrow().release_on_finish.as_ref() {
+                flag.store(true, Ordering::SeqCst);
+            }
             queue.finish();
-            self.release_through_encoder();
             let mut state = self.state.borrow_mut();
             state.control_enabled = false;
             state.error = Some(tr("Remote input stopped because its queue filled. Turn on Control again to retry."));
@@ -992,6 +1004,8 @@ impl ViewerModel {
             state.queue = Some(queue.clone());
             encoder
         };
+        let release_on_finish = Arc::new(AtomicBool::new(false));
+        self.state.borrow_mut().release_on_finish = Some(release_on_finish.clone());
         if releasing_held {
             let _ = queue.enqueue(RemoteInput::ReleaseAll);
         }
@@ -1010,6 +1024,18 @@ impl ViewerModel {
                         let _ = failure_tx.send(error_text(&error));
                         return;
                     }
+                }
+            }
+            // After an overflow, release whatever is still held, in order after
+            // everything sent above. (Other stops release through their own
+            // path; a replacement sender may already be pressing keys.)
+            if !release_on_finish.load(Ordering::SeqCst) {
+                return;
+            }
+            let release = encoder.lock().unwrap_or_else(|e| e.into_inner()).encode(&RemoteInput::ReleaseAll);
+            for payload in release {
+                if handle.send(payload).await.is_err() {
+                    break;
                 }
             }
         });

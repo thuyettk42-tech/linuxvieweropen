@@ -184,11 +184,17 @@ impl<T: Send + 'static> DirectTransport<T> {
     pub async fn send(&mut self, payload: &[u8], format_flag: bool, to: CandidateId) -> Result<(), DirectError> {
         let wire = self.codec.encode(&DirectPeerEnvelope { format_flag, payload: payload.to_vec() })?;
         let client = self.clients.get_mut(&to).ok_or(DirectError::NotConnected)?;
-        match tokio::time::timeout(Duration::from_secs(20), client.writer.write_all(&wire)).await {
+        let result = match tokio::time::timeout(Duration::from_secs(20), client.writer.write_all(&wire)).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(DirectError::Io(error.to_string())),
             Err(_) => Err(DirectError::Closed),
+        };
+        // A failed or timed-out write may have left part of a frame on the
+        // wire; drop the client so nothing is appended to the broken stream.
+        if result.is_err() {
+            self.close_candidate(to);
         }
+        result
     }
 
     pub fn close_candidate(&mut self, id: CandidateId) {
