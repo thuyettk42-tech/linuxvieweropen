@@ -384,6 +384,14 @@ const GOOD_FRAMES_FORGIVING_SCREEN_FAILURES: u32 = 100;
 /// reconnect instead of showing a frozen screen for the ~15 min TCP needs.
 const PEER_SILENCE: Duration = Duration::from_secs(45);
 
+/// Commands accepted from the authenticated peer's relay route while LAN direct
+/// carries the screen: clipboard (5, 33), chat and typing (12, 29, 30) and
+/// file transfer (13, 14, 15, 16, 21). Each still goes through its own codec
+/// and consent checks.
+fn permits_auxiliary_relay(command: u8, active: bool) -> bool {
+    active && matches!(command, 5 | 33 | 12 | 29 | 30 | 13 | 14 | 15 | 16 | 21)
+}
+
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 struct Actor {
@@ -1264,7 +1272,12 @@ impl Actor {
                     }
                 }
                 PeerSource::Relay => {
-                    if self.direct_state.selected.is_some() {
+                    // With the screen on LAN direct, the Windows client still
+                    // sends chat, clipboard and file traffic over the relay
+                    // when that is its current socket (MacViewer
+                    // AuthenticatedAuxiliaryRoute). Only those commands pass;
+                    // screen and input stay on the selected transport.
+                    if self.direct_state.selected.is_some() && !permits_auxiliary_relay(command, self.phase == Phase::Active) {
                         return Ok(());
                     }
                 }
@@ -1695,5 +1708,22 @@ pub fn local_utc_offset_minutes() -> i32 {
             return 0;
         }
         (tm.tm_gmtoff / 60) as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permits_auxiliary_relay;
+
+    #[test]
+    fn only_auxiliary_commands_pass_on_the_relay_during_lan_direct() {
+        for command in [5, 33, 12, 29, 30, 13, 14, 15, 16, 21] {
+            assert!(permits_auxiliary_relay(command, true), "command {command}");
+            assert!(!permits_auxiliary_relay(command, false), "command {command} before active");
+        }
+        // Screen, cursor, audio, input permission and initialization stay on LAN.
+        for command in [0, 1, 3, 4, 20, 28, 42, 43, 48, 49] {
+            assert!(!permits_auxiliary_relay(command, true), "command {command}");
+        }
     }
 }
