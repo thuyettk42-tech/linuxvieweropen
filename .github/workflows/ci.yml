@@ -13,7 +13,7 @@ jobs:
     name: Protocol crate (build + test)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang pkg-config libssl-dev libturbojpeg0-dev
       - uses: dtolnay/rust-toolchain@stable
@@ -24,7 +24,7 @@ jobs:
     name: App (build + test, Ubuntu 24.04)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System packages
         run: |
           sudo apt-get update
@@ -62,7 +62,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel git rust clang pkgconf \
             gtk4 libadwaita webkitgtk-6.0 openssl libjpeg-turbo libpulse libpipewire
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: cargo build -p linuxviewer --locked
       - name: Test

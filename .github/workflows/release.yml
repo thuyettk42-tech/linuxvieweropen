@@ -16,7 +16,7 @@ jobs:
     name: Build .deb (Ubuntu 24.04)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System packages
         run: |
           sudo apt-get update
@@ -37,7 +37,7 @@ jobs:
         run: sh packaging/build-deb.sh
       - name: Checksums
         run: cd dist && sha256sum -- *.deb > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linuxviewer-deb
           path: dist/*
