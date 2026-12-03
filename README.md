@@ -13,8 +13,9 @@
 ## Cách dùng nhanh
 
 1. **Điều khiển máy khác**: nhập *ID đối tác* và *Mật khẩu đối tác* mà máy kia (UltraViewer trên Windows hoặc
-   LinuxViewer) đang hiển thị, rồi bấm **Kết nối đến máy khác**. Bật *Điều khiển* trên thanh công cụ của phiên
-   để dùng bàn phím và chuột.
+   LinuxViewer) đang hiển thị, rồi bấm **Kết nối đến máy khác**. Kết nối xong, phiên mở trong **cửa sổ riêng**
+   (đã phóng to) như UltraViewer; cửa sổ chính quay về form để kết nối máy tiếp theo. Bật *Điều khiển* trên
+   thanh công cụ của phiên để dùng bàn phím và chuột. Đóng cửa sổ phiên là ngắt kết nối máy đó.
 2. **Cho người khác điều khiển máy này**: bấm **Bắt đầu chia sẻ máy này**, gửi ID và mật khẩu hiện ra cho người kia.
    Mỗi yêu cầu kết nối đều phải được bạn chấp thuận; desktop sẽ hỏi chọn màn hình cần chia sẻ.
 3. Lần đầu đăng ký, UltraViewer có thể hiện cửa sổ **Xác minh máy tính này** (captcha). Thường cửa sổ tự đóng
@@ -41,9 +42,10 @@ Bản cài sẵn ở trang [Releases](https://github.com/thuyettk42-tech/linuxvi
 | Distro | File | Cài đặt |
 |---|---|---|
 | Ubuntu 24.04+, Debian 13, Linux Mint 22… | `linuxviewer_<phiên bản>_amd64.deb` | `sudo apt install ./linuxviewer_*_amd64.deb` |
-| Arch Linux, CachyOS, EndeavourOS | `linuxviewer-<phiên bản>-1-x86_64.pkg.tar.zst` | `sudo pacman -U linuxviewer-*-x86_64.pkg.tar.zst` |
-| Fedora 43+, openSUSE Tumbleweed | `linuxviewer-<phiên bản>-1.x86_64.rpm` | `sudo dnf install ./linuxviewer-*.rpm` / `sudo zypper install --allow-unsigned-rpm ./linuxviewer-*.rpm` |
-| Distro khác (x86_64, glibc ≥ 2.39, có PipeWire) | `LinuxViewer-<phiên bản>-x86_64.AppImage` | `chmod +x LinuxViewer-*.AppImage && ./LinuxViewer-*.AppImage` |
+
+Mỗi bản phát hành kèm `SHA256SUMS` để kiểm tra file tải về (`sha256sum -c SHA256SUMS`).
+Gói cho Arch, Fedora/openSUSE và AppImage chưa được build tự động; tạo bằng `packaging/release.sh`
+(xem mục Cài đặt) hoặc build từ mã nguồn.
 
 ## Yêu cầu (build từ mã nguồn)
 
@@ -59,7 +61,7 @@ Fedora: `sudo dnf install gtk4-devel libadwaita-devel webkitgtk6.0-devel openssl
 
 ```sh
 git clone https://github.com/thuyettk42-tech/linuxvieweropen.git && cd linuxvieweropen
-cargo test --workspace            # 55 test
+cargo test --workspace            # khoảng 95 test
 cargo build --release
 ./target/release/linuxviewer
 ```
@@ -84,12 +86,22 @@ cần cho chế độ cho phép điều khiển trên compositor không có port
 ## Tính năng
 
 - **Kết nối**: ID + mật khẩu UltraViewer, relay TLS (OpenSSL, tự bổ sung chứng chỉ trung gian qua AIA),
-  LAN direct, giải mã màn hình (zstd + từ điển, RGB555, JPEG atlas bằng TurboJPEG, tile cache, scroll),
-  bàn phím/chuột (Super→Win), gõ tiếng Việt qua IME (fcitx5/ibus), nhiều màn hình, vừa cửa sổ/100%,
-  chất lượng ảnh, hình nền, con trỏ từ xa, âm thanh máy tính (PulseAudio/PipeWire), chụp màn hình,
-  trình chú thích ảnh chụp (chọn vùng, bút, khung chữ nhật, 3 màu, hoàn tác, sao chép/lưu PNG),
-  quay video H.264 15 fps (cần `ffmpeg`), chat, clipboard hai chiều, lưu mật khẩu trong keyring (Secret Service),
-  Ctrl-Alt-Del / khóa / khởi động lại, đổi chiều điều khiển.
+  LAN direct, tự kết nối lại khi rớt mạng (kể cả mạng chết không báo: im lặng 45 giây thì nối lại),
+  **mỗi phiên một cửa sổ** để theo dõi nhiều máy cùng lúc.
+- **Màn hình**: giải mã zstd + từ điển, RGB555, JPEG atlas (TurboJPEG), tile cache, scroll; **chọn màn hình 1, 2
+  hoặc tất cả** bằng nút Monitor trên thanh công cụ (máy nhiều màn hình); vừa cửa sổ/100%, chất lượng ảnh,
+  hình nền, con trỏ từ xa, toàn màn hình.
+- **Bàn phím/chuột**: Super→Win, F1–F12, Print Screen, Num Lock, numpad, AltGr, emoji; gõ tiếng Việt qua IME
+  (fcitx5/ibus) kể cả Enter/Tab ngay sau khi chốt chữ; tự nhả phím khi mất focus; Ctrl-Alt-Del, **mở Task Manager**
+  (Ctrl+Shift+Esc), khóa / khởi động lại máy kia.
+- **Truyền file hai chiều** trong panel chat (mọi loại file): nút kẹp giấy để gửi; file máy kia gửi tới hiện với
+  nút Lưu / Từ chối, lưu vào thư mục Tải về, có thanh tiến độ và nút mở thư mục.
+- **Chat, clipboard, âm thanh**: chat hai chiều; clipboard hai chiều (tự đổi xuống dòng LF↔CRLF, chỉ gửi cho phiên
+  đang dùng gần nhất); âm thanh máy kia bật/tắt bằng **nút loa** trên thanh công cụ, mặc định tắt khi vào phiên
+  (đổi ở ô "Phát âm thanh của máy kia khi kết nối").
+- **Công cụ**: chụp màn hình, trình chú thích ảnh chụp (chọn vùng, bút, khung chữ nhật, 3 màu, hoàn tác, sao
+  chép/lưu PNG), quay video H.264 10/15/30 fps (cần `ffmpeg`), lưu mật khẩu trong keyring (Secret Service),
+  đổi chiều điều khiển.
 - **Chia sẻ**: chụp màn hình qua portal ScreenCast + PipeWire (Wayland & X11), điều khiển qua portal
   RemoteDesktop, **uinput** (Hyprland/sway — cần quyền ghi `/dev/uinput`, ví dụ thuộc nhóm `input`) hoặc XTest (X11);
   chấp thuận từng kết nối, chỉ xem/cho phép điều khiển, chat, clipboard.
@@ -120,6 +132,10 @@ dễ bị sai dấu.
 - Atlas JPEG nhiều cột của UltraViewer 6.6 (màn hình lớn, ví dụ 2240×1400) bị Windows làm tròn chiều cao xuống,
   mất 1–2 ô cuối; LinuxViewer bỏ qua các ô đó thay vì từ chối cả khung hình (bản Mac báo "invalid image tile").
 - Có thông báo khi GitHub có bản phát hành mới (bản Mac không có). Việc cài đặt vẫn qua trình quản lý gói hoặc build lại.
+- Đọc được danh sách màn hình 5 trường của UltraViewer 6.6 (`trái:trên:phải:dưới:cờ`); bản Mac chỉ nhận 4 trường
+  nên không hiện lựa chọn màn hình với máy Windows nhiều màn hình.
+- Chat, clipboard và file đến qua relay vẫn được nhận khi màn hình đã chuyển sang LAN direct, vì UltraViewer trên
+  Windows gửi chúng qua kết nối đang dùng của nó.
 - Hỗ trợ captcha của UltraViewer (lệnh server 60, bản Mac chưa có): khi máy mới đăng ký lần đầu, server có thể
   yêu cầu giải captcha trước khi cấp ID. LinuxViewer mở trang xác minh của UltraViewer trong cửa sổ WebKitGTK,
   nhận token qua `window.external.FromJS_CaptchaCorrect` như bản Windows rồi đăng ký lại trên chính kết nối đã
@@ -131,11 +147,16 @@ dễ bị sai dấu.
 ## Gỡ lỗi
 
 Log của lần chạy gần nhất nằm ở `~/.local/state/linuxviewer/linuxviewer.log` (lần trước: `.log.old`).
-Chạy `RUST_LOG=debug linuxviewer` để có log chi tiết hơn. Để phân tích lỗi hiển thị, chạy
+Chạy `RUST_LOG=debug linuxviewer` để có log chi tiết hơn. Mỗi 10 giây trong phiên, log có một dòng `performance:`
+(khung hình/giây, thời gian giải mã, KB/s, độ trễ) để biết hình giật do mạng/máy kia hay do máy này. Để phân tích lỗi hiển thị, chạy
 `env LINUXVIEWER_DUMP_SCREEN=$HOME/linuxviewer-dump linuxviewer` (thoát ứng dụng trước): các atlas JPEG
 cùng vị trí ô được lưu vào thư mục đó — chúng chứa nội dung màn hình máy kia.
 
 ## Giới hạn đã biết
+
+- Mật khẩu UltraViewer chỉ gồm ký tự không dấu: tắt bộ gõ tiếng Việt khi nhập mật khẩu (ứng dụng sẽ nhắc nếu quên).
+- Chọn một màn hình chỉ cắt hình ở phía máy này (giống UltraViewer/MacViewer); máy kia vẫn gửi toàn bộ màn hình.
+- Chưa nhận file khi **chia sẻ** máy Linux (chỉ khi điều khiển máy khác).
 
 - Khi chia sẻ máy qua **uinput**, ký tự Unicode do máy kia gửi dạng VK_PACKET (ví dụ tiếng Việt gõ bằng Unikey)
   chỉ gõ được nếu là ASCII; gõ đầy đủ Unicode cần portal RemoteDesktop (GNOME, KDE) hoặc phiên X11 (XTest).

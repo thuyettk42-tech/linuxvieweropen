@@ -158,6 +158,7 @@ impl MainWindow {
         let remember = gtk::CheckButton::with_label(&tr("Remember password on this computer"));
         remember.set_active(settings::get().remember_password);
         body.append(&remember);
+        body.append(&caption(&tr("Passwords of successful connections are saved in the system keyring.")));
         let play_audio = gtk::CheckButton::with_label(&tr("Play the other computer's sound when connected"));
         play_audio.set_active(settings::get().computer_audio_on_connect);
         play_audio.connect_toggled(|check| {
@@ -165,7 +166,6 @@ impl MainWindow {
             settings::update(|s| s.computer_audio_on_connect = active);
         });
         body.append(&play_audio);
-        body.append(&caption(&tr("Passwords of successful connections are saved in the system keyring.")));
         let credential_label = caption("");
         credential_label.set_visible(false);
         body.append(&credential_label);
