@@ -62,6 +62,10 @@ fn response_body(response: &[u8]) -> Result<Vec<u8>, String> {
     let mut lines = head.split("\r\n");
     let status = lines.next().unwrap_or_default();
     let code = status.split_whitespace().nth(1).unwrap_or_default();
+    if code == "404" {
+        // /releases/latest is 404 until the repository publishes a release.
+        return Err("no release has been published yet".into());
+    }
     if code != "200" {
         return Err(format!("GitHub answered {status}"));
     }

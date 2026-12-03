@@ -32,6 +32,8 @@ pub struct SessionPage {
     chat_toggle: gtk::ToggleButton,
     actions: gio::SimpleActionGroup,
     monitor_section: gio::Menu,
+    /// Toolbar picker for a multi-monitor computer, as MacViewer shows it.
+    monitor_button: gtk::MenuButton,
     capture_menu: gio::Menu,
     capture_button: gtk::MenuButton,
     recorder: RefCell<Option<Recorder>>,
@@ -100,6 +102,7 @@ impl SessionPage {
         let remote = gio::Menu::new();
         remote.append(Some(&tr("Send Ctrl-Alt-Delete")), Some("session.cad"));
         remote.append(Some(&tr("Lock remote screen")), Some("session.lock"));
+        remote.append(Some(&tr("Open Task Manager")), Some("session.task-manager"));
         remote.append(Some(&tr("Restart remote computer…")), Some("session.restart"));
         actions_menu.append_section(None, &remote);
         let sides = gio::Menu::new();
@@ -111,9 +114,15 @@ impl SessionPage {
         actions_menu.append_section(None, &local);
         toolbar.append(&menu_button("system-run-symbolic", &tr("Actions"), &actions_menu, &mut compact_labels));
 
-        let configuration = gio::Menu::new();
+        // Shown only when the remote computer has more than one monitor.
+        let monitor_menu = gio::Menu::new();
         let monitor_section = gio::Menu::new();
-        configuration.append_section(Some(&tr("Monitor")), &monitor_section);
+        monitor_menu.append_section(None, &monitor_section);
+        let monitor_button = menu_button("video-display-symbolic", &tr("Monitor"), &monitor_menu, &mut compact_labels);
+        monitor_button.set_visible(false);
+        toolbar.append(&monitor_button);
+
+        let configuration = gio::Menu::new();
         let display = gio::Menu::new();
         display.append(Some(&tr("Fit to window")), Some("session.scale::fit"));
         display.append(Some(&tr("Actual size (100%)")), Some("session.scale::actual"));
@@ -242,6 +251,7 @@ impl SessionPage {
             chat_toggle,
             actions: gio::SimpleActionGroup::new(),
             monitor_section,
+            monitor_button,
             capture_menu,
             capture_button,
             recorder: RefCell::new(None),
@@ -382,6 +392,7 @@ impl SessionPage {
         }));
         add("restart", Box::new(|p| p.confirm_restart()));
         add("release", Box::new(|p| p.model.release_remote_input()));
+        add("task-manager", Box::new(|p| p.model.open_task_manager()));
         add("switch-sides", Box::new(|p| p.confirm_switch_sides()));
         add("refresh", Box::new(|p| p.model.refresh_screen()));
         add("custom-quality", Box::new(|p| p.custom_quality()));
@@ -518,7 +529,7 @@ impl SessionPage {
         self.screen.set_input_enabled(connected && control);
         self.status_box.set_visible(phase == Phase::Connecting);
         self.status_label.set_text(&self.model.status());
-        for name in ["cad", "lock", "restart"] {
+        for name in ["cad", "lock", "restart", "task-manager"] {
             self.set_enabled(name, connected && control);
         }
         self.set_enabled("wallpaper", connected && control);
@@ -556,6 +567,7 @@ impl SessionPage {
                     }
                 }
             }
+            self.monitor_button.set_visible(monitors.len() > 1);
             *self.monitors_shown.borrow_mut() = monitors;
         }
         if !connected {

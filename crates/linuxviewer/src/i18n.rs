@@ -130,6 +130,7 @@ static VIETNAMESE: &[(&str, &str)] = &[
     ("Keyboard shortcuts", "Phím tắt"),
     ("Quit", "Thoát"),
     ("Quit LinuxViewer?", "Thoát LinuxViewer?"),
+    ("Open Task Manager", "Mở Task Manager"),
     // File transfer
     ("Send a file…", "Gửi file…"),
     ("Send a file", "Gửi file"),

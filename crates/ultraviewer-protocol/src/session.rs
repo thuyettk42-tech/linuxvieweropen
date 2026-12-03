@@ -328,6 +328,7 @@ pub fn connect(configuration: SessionConfiguration, partner_id: &str, password: 
         peer_ping_started: None,
         last_peer_message: None,
         peer_echo_seen: false,
+        performance: PerformanceWindow::new(),
         heartbeat_ticks: 0,
         diagnostics: Diagnostics::default(),
     };
@@ -396,6 +397,44 @@ const GOOD_FRAMES_FORGIVING_SCREEN_FAILURES: u32 = 100;
 /// reconnect instead of showing a frozen screen for the ~15 min TCP needs.
 const PEER_SILENCE: Duration = Duration::from_secs(45);
 
+/// Screen throughput between two heartbeats. One log line per window lets a
+/// slow or jerky session be told apart: few frames from the host (network or
+/// host side) versus slow decoding here.
+struct PerformanceWindow {
+    started: Instant,
+    frames: u32,
+    failures: u32,
+    decode_total: Duration,
+    decode_max: Duration,
+    bytes: u64,
+}
+
+impl PerformanceWindow {
+    fn new() -> Self {
+        Self { started: Instant::now(), frames: 0, failures: 0, decode_total: Duration::ZERO, decode_max: Duration::ZERO, bytes: 0 }
+    }
+
+    fn frame(&mut self, decode: Duration) {
+        self.frames += 1;
+        self.decode_total += decode;
+        self.decode_max = self.decode_max.max(decode);
+    }
+
+    fn summary(&self, round_trip_ms: Option<f64>) -> String {
+        let seconds = self.started.elapsed().as_secs_f64().max(0.001);
+        let average = if self.frames > 0 { self.decode_total.as_secs_f64() * 1000.0 / f64::from(self.frames) } else { 0.0 };
+        format!(
+            "{:.1} frames/s, decode avg {:.1} ms max {:.1} ms, received {:.0} KB/s, round trip {}, screen failures {}",
+            f64::from(self.frames) / seconds,
+            average,
+            self.decode_max.as_secs_f64() * 1000.0,
+            self.bytes as f64 / 1024.0 / seconds,
+            round_trip_ms.map_or("n/a".to_string(), |ms| format!("{ms:.0} ms")),
+            self.failures,
+        )
+    }
+}
+
 /// Commands accepted from the authenticated peer's relay route while LAN direct
 /// carries the screen: clipboard (5, 33), chat and typing (12, 29, 30) and
 /// file transfer (13, 14, 15, 16, 21). Each still goes through its own codec
@@ -456,6 +495,8 @@ struct Actor {
     /// Whether the remote computer has answered a heartbeat; silence is only
     /// treated as a dead link for peers known to answer.
     peer_echo_seen: bool,
+    /// Screen throughput since the last heartbeat, logged for diagnosis.
+    performance: PerformanceWindow,
     heartbeat_ticks: u64,
     diagnostics: Diagnostics,
 }
@@ -1269,6 +1310,7 @@ impl Actor {
                 return Ok(());
             }
             self.last_peer_message = Some(Instant::now());
+            self.performance.bytes += payload.len() as u64;
             let parts = match supplied_parts {
                 Some(parts) => parts,
                 None => multipart::decode(&payload)?,
@@ -1388,6 +1430,7 @@ impl Actor {
                     if self.phase != Phase::Active || self.renderer.is_none() {
                         return Ok(());
                     }
+                    let decode_started = Instant::now();
                     let renderer = self.renderer.as_mut().expect("renderer");
                     let dump = &mut self.screen_dump;
                     let result = ModernScreenFrameMessage::decode(&parts).and_then(|message| {
@@ -1405,6 +1448,7 @@ impl Actor {
                             }
                             let bitmap = renderer.bitmap();
                             let damage = renderer.take_damage();
+                            self.performance.frame(decode_started.elapsed());
                             self.frame_serial += 1;
                             let _ = self.frames.send(Some(FrameUpdate { serial: self.frame_serial, bitmap, damage }));
                             // Backpressure follows successful decoding, so a slow
@@ -1412,6 +1456,7 @@ impl Actor {
                             self.send_to_peer(b"18", false, None).await?;
                         }
                         Err(error) => {
+                            self.performance.failures += 1;
                             self.diagnostics.last_screen_failure = Some(error.to_string());
                             log::warn!("screen update failed: {error}");
                             self.send_to_peer(b"18", false, None).await?;
@@ -1611,6 +1656,8 @@ impl Actor {
             return;
         }
         self.heartbeat_ticks += 1;
+        log::info!("performance: {}", self.performance.summary(self.diagnostics.peer_round_trip_ms));
+        self.performance = PerformanceWindow::new();
         if self.peer_echo_seen && self.last_peer_message.is_some_and(|last| last.elapsed() > PEER_SILENCE) {
             log::warn!("no message from the remote computer for {}s; treating the connection as lost", PEER_SILENCE.as_secs());
             return self.finish(Some(SessionError::TimedOut)).await;

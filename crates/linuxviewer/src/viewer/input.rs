@@ -669,6 +669,19 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_shift_escape_opens_task_manager() {
+        let mut encoder = RemoteInputEncoder::new(true);
+        let held = Modifiers::CONTROL | Modifiers::SHIFT;
+        let mut out = encoder.encode(&RemoteInput::Modifiers(held));
+        out.extend(encoder.encode(&RemoteInput::Key { code: 1, characters: None, pressed: true, modifiers: held }));
+        out.extend(encoder.encode(&RemoteInput::Key { code: 1, characters: None, pressed: false, modifiers: held }));
+        out.extend(encoder.encode(&RemoteInput::Modifiers(Modifiers::empty())));
+        assert_eq!(decode(&out), TASK_MANAGER_SEQUENCE);
+    }
+
+    const TASK_MANAGER_SEQUENCE: [&str; 6] = ["K1:a0:002a:0", "K1:a2:001d:0", "K1:1b:0001:0", "K2:1b:0001:0", "K2:a0:002a:0", "K2:a2:001d:0"];
+
+    #[test]
     fn super_key_combination_sends_left_windows_key() {
         let mut encoder = RemoteInputEncoder::new(true);
         let win = encoder.encode(&RemoteInput::Modifiers(Modifiers::SUPER));

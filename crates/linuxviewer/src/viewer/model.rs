@@ -15,7 +15,7 @@ use ultraviewer_protocol::CursorMessage;
 
 use super::audio::AudioPlayer;
 use super::cursor::{CursorPresenter, Snapshot as CursorSnapshot};
-use super::input::{InputQueue, QueueError, RemoteInput, RemoteInputEncoder};
+use super::input::{InputQueue, Modifiers, QueueError, RemoteInput, RemoteInputEncoder};
 use crate::i18n::{tr, trf};
 use crate::runtime;
 use crate::settings;
@@ -1085,6 +1085,19 @@ impl ViewerModel {
         self.state.borrow_mut().selected_monitor = index;
         self.notify(Change::State);
         self.notify(Change::Frame);
+    }
+
+    /// Ctrl+Shift+Esc on the remote computer. Unlike Ctrl+Alt+Del this is an
+    /// ordinary key combination, sent through the ordered input queue.
+    pub fn open_task_manager(self: &Rc<Self>) {
+        if !self.control_enabled() {
+            return;
+        }
+        let held = Modifiers::CONTROL | Modifiers::SHIFT;
+        self.enqueue(RemoteInput::Modifiers(held));
+        self.enqueue(RemoteInput::Key { code: 1, characters: None, pressed: true, modifiers: held });
+        self.enqueue(RemoteInput::Key { code: 1, characters: None, pressed: false, modifiers: held });
+        self.enqueue(RemoteInput::Modifiers(Modifiers::empty()));
     }
 
     pub fn perform_action(self: &Rc<Self>, action: RemoteAction) {
