@@ -2,7 +2,7 @@
 //! converter mode (DisplayColors != 1). Initialization and image decoding do
 //! not establish a remote session.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::message::{ModernScreenFrameMessage, ModernScreenLimits, ScreenError, ScreenRegion};
@@ -36,6 +36,8 @@ struct CachedRectangle {
     height: i64,
     /// Tightly packed top-down RGB555, little endian.
     pixels: Vec<u8>,
+    /// Position in `cache_order` (larger = used more recently).
+    stamp: u64,
 }
 
 struct TileCopy {
@@ -68,8 +70,11 @@ pub struct ModernScreenRenderer {
     /// Bottom-up RGB555 with DWORD row stride.
     temporary: ScreenRectangleBuffer,
     cache: HashMap<i32, CachedRectangle>,
-    /// Oldest first; native maximum is 1000.
-    cache_order: VecDeque<i32>,
+    /// Least recently used first, keyed by stamp; native maximum is 1000.
+    /// A map keyed by stamp keeps each reference O(log n) instead of a scan
+    /// of up to 1000 entries (a frame may carry 16,384 references).
+    cache_order: BTreeMap<u64, i32>,
+    next_stamp: u64,
     cache_bytes: usize,
     decompressor: ZstdScreenDecoder,
     jpeg: Option<JpegDecoder>,
@@ -111,7 +116,8 @@ impl ModernScreenRenderer {
             published: Vec::new(),
             temporary,
             cache: HashMap::new(),
-            cache_order: VecDeque::new(),
+            cache_order: BTreeMap::new(),
+            next_stamp: 0,
             cache_bytes: 0,
             decompressor,
             jpeg: None,
@@ -253,10 +259,12 @@ impl ModernScreenRenderer {
             self.temporary
                 .copy_rectangle(&item.pixels, item.width, item.height, reference.x, reference.y)
                 .map_err(|_| ScreenError::InvalidGeometry)?;
-            if let Some(position) = self.cache_order.iter().position(|&h| h == reference.hash) {
-                self.cache_order.remove(position);
+            let stamp = self.take_stamp();
+            if let Some(item) = self.cache.get_mut(&reference.hash) {
+                self.cache_order.remove(&item.stamp);
+                item.stamp = stamp;
+                self.cache_order.insert(stamp, reference.hash);
             }
-            self.cache_order.push_back(reference.hash);
         }
 
         // IL_0443..0512: expose selected converter rectangles to the main DIB.
@@ -295,13 +303,14 @@ impl ModernScreenRenderer {
             let captured = self.extract_temporary(&region);
             if !self.cache.contains_key(&addition.hash) {
                 self.cache_bytes += captured.len();
-                self.cache.insert(addition.hash, CachedRectangle { width: region.width, height: region.height, pixels: captured });
-                self.cache_order.push_back(addition.hash);
+                let stamp = self.take_stamp();
+                self.cache.insert(addition.hash, CachedRectangle { width: region.width, height: region.height, pixels: captured, stamp });
+                self.cache_order.insert(stamp, addition.hash);
             }
         }
         // Preserve native trim timing and insertion/reference order.
         while self.cache_order.len() > 1000 {
-            if let Some(hash) = self.cache_order.pop_front() {
+            if let Some((_, hash)) = self.cache_order.pop_first() {
                 if let Some(removed) = self.cache.remove(&hash) {
                     self.cache_bytes -= removed.pixels.len();
                 }
@@ -322,7 +331,7 @@ impl ModernScreenRenderer {
             expected += count;
         }
         self.decompressor.reset()?; // UVC #25 before #16, for every drawing mission.
-        let decoded = self.decompressor.append(&message.compressed_pixels)?;
+        let decoded = self.decompressor.append_expecting(&message.compressed_pixels, expected)?;
         self.decompressor.finish()?;
         if decoded.len() != expected {
             return Err(ScreenError::DecompressedLengthMismatch { expected, received: decoded.len() });
@@ -426,6 +435,11 @@ impl ModernScreenRenderer {
             screen_width: self.width,
             screen_height: self.height,
         })
+    }
+
+    fn take_stamp(&mut self) -> u64 {
+        self.next_stamp += 1;
+        self.next_stamp
     }
 
     fn is_inside(&self, region: &ScreenRegion) -> bool {

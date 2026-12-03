@@ -41,12 +41,14 @@ jobs:
         run: cargo build -p linuxviewer --locked --no-default-features --features captcha
       - name: Test
         run: cargo test -p linuxviewer --locked --no-default-features --features captcha
-      # Advisory until the existing warnings are cleaned up. rustfmt is not
-      # enforced: the upstream code is not rustfmt-formatted and reformatting it
-      # would make every merge from upstream conflict.
+      # Advisory. Warnings are listed, not denied: with -D warnings the run
+      # stopped at the protocol crate and never linted the app. Most of the
+      # protocol findings ask for APIs newer than the Rust 1.80 the README
+      # supports. rustfmt is not enforced: the upstream code is not
+      # rustfmt-formatted and reformatting it would make every merge conflict.
       - name: Clippy
         continue-on-error: true
-        run: cargo clippy --workspace --locked --no-default-features --features linuxviewer/captcha --message-format short -- -D warnings
+        run: cargo clippy --workspace --locked --no-default-features --features linuxviewer/captcha --message-format short
 
   app-default:
     # Releases for Arch, Fedora and openSUSE use the default features

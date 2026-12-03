@@ -130,22 +130,29 @@ impl ZstdScreenDecoder {
     /// Bounded streaming output. Both one frame's expansion and one append's
     /// returned output are limited.
     pub fn append(&mut self, compressed: &[u8]) -> Result<Vec<u8>, ZstdDecodeError> {
+        self.append_expecting(compressed, 0)
+    }
+
+    /// Like `append`, with the output size the caller expects reserved up
+    /// front (capped at the output limit), so a full-screen update is not
+    /// regrown and recopied several times.
+    pub fn append_expecting(&mut self, compressed: &[u8], expected: usize) -> Result<Vec<u8>, ZstdDecodeError> {
         if self.failed {
             return Err(ZstdDecodeError::ResetRequired);
         }
         if compressed.is_empty() {
             return Ok(Vec::new());
         }
-        let result = self.append_inner(compressed);
+        let result = self.append_inner(compressed, expected.min(self.maximum_output_bytes));
         if result.is_err() {
             self.failed = true;
         }
         result
     }
 
-    fn append_inner(&mut self, compressed: &[u8]) -> Result<Vec<u8>, ZstdDecodeError> {
+    fn append_inner(&mut self, compressed: &[u8], capacity: usize) -> Result<Vec<u8>, ZstdDecodeError> {
         let mut input = InBuffer { src: compressed.as_ptr().cast(), size: compressed.len(), pos: 0 };
-        let mut result = Vec::new();
+        let mut result = Vec::with_capacity(capacity);
         loop {
             let prior_position = input.pos;
             let mut output = OutBuffer { dst: self.scratch.as_mut_ptr().cast(), size: self.scratch.len(), pos: 0 };

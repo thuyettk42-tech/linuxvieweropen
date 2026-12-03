@@ -186,7 +186,7 @@ fn unicode(text: &str) -> CommandMessage {
 }
 
 fn checked_side_switch(id: &str, password: &str) -> Result<SideSwitchRequest, CommandError> {
-    let valid_id = !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().map_or(false, |v| v > 0);
+    let valid_id = !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|v| v > 0);
     let valid_password = !password.is_empty()
         && password.len() <= 256
         && password.bytes().all(|b| (32..=126).contains(&b))
