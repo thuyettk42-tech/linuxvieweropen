@@ -551,7 +551,23 @@ impl MainWindow {
         }
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&page.root));
-        window.set_content(Some(&toasts));
+        // A title bar with the window buttons (minimize, maximize, close);
+        // the session toolbar below it stays the page's own.
+        let heading = adw::WindowTitle::new(&title, "LinuxViewer");
+        window.bind_property("title", &heading, "title")
+            .transform_to(|_, title: Option<String>| title.map(|t| t.trim_end_matches(" - LinuxViewer").to_string()))
+            .build();
+        let header = adw::HeaderBar::new();
+        header.set_title_widget(Some(&heading));
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&toasts));
+        window.set_content(Some(&view));
+        // Full screen shows only the remote computer.
+        let bars = view.clone();
+        window.connect_fullscreened_notify(move |window| bars.set_reveal_top_bars(!window.is_fullscreen()));
+        // Open as large as possible, as UltraViewer does.
+        window.maximize();
 
         // Narrow windows hide the toolbar labels, per window.
         let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 1100.0, adw::LengthUnit::Sp));
