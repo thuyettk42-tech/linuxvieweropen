@@ -164,6 +164,17 @@ impl SessionPage {
         disconnect.add_css_class("destructive-action");
         disconnect.set_tooltip_text(Some(&tr("End the connection to this computer")));
         toolbar.append(&disconnect);
+        // Sound from the other computer, on or off in one click.
+        let audio = gtk::ToggleButton::new();
+        audio.set_icon_name("audio-volume-muted-symbolic");
+        audio.add_css_class("flat");
+        audio.set_tooltip_text(Some(&tr("Computer audio")));
+        audio.set_action_name(Some("session.audio"));
+        audio.connect_active_notify(|button| {
+            button.set_icon_name(if button.is_active() { "audio-volume-high-symbolic" } else { "audio-volume-muted-symbolic" });
+        });
+        toolbar.append(&audio);
+
         let fullscreen = gtk::Button::from_icon_name("view-fullscreen-symbolic");
         fullscreen.add_css_class("flat");
         fullscreen.set_action_name(Some("win.fullscreen"));

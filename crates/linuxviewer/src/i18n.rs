@@ -131,6 +131,7 @@ static VIETNAMESE: &[(&str, &str)] = &[
     ("Quit", "Thoát"),
     ("Quit LinuxViewer?", "Thoát LinuxViewer?"),
     ("Open Task Manager", "Mở Task Manager"),
+    ("Play the other computer's sound when connected", "Phát âm thanh của máy kia khi kết nối"),
     // File transfer
     ("Send a file…", "Gửi file…"),
     ("Send a file", "Gửi file"),

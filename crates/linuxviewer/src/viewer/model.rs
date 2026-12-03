@@ -468,6 +468,7 @@ impl ViewerModel {
             state.generation
         };
         self.stop_audio();
+        self.state.borrow_mut().desired_audio = settings::get().computer_audio_on_connect;
         self.cursor.borrow_mut().reset();
         self.notify(Change::State);
 
@@ -631,6 +632,11 @@ impl ViewerModel {
             (id, state.session.clone())
         };
         self.remember_partner(&id);
+        // Sound follows the "play the other computer's sound" choice made on
+        // the connect form.
+        if self.state.borrow().desired_audio {
+            self.set_computer_audio(true);
+        }
         if let Some((pending_id, password)) = self.state.borrow_mut().pending_credential.take() {
             if settings::get().remember_password && pending_id == id {
                 let model = Rc::downgrade(self);

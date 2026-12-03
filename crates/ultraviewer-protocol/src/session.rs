@@ -1586,11 +1586,22 @@ impl Actor {
         let name = self.peer_info.as_ref().and_then(|info| {
             base64::engine::general_purpose::STANDARD.decode(&info.computer_name_field).ok().and_then(|b| String::from_utf8(b).ok())
         });
-        let monitors = initialization
-            .monitor_information_bytes
-            .as_ref()
-            .and_then(|bytes| RemoteControlCommands::monitors(bytes).ok())
-            .unwrap_or_default();
+        let monitors = match initialization.monitor_information_bytes.as_ref() {
+            None => {
+                log::info!("remote monitors: no monitor information");
+                Vec::new()
+            }
+            Some(bytes) => match RemoteControlCommands::monitors(bytes) {
+                Ok(monitors) => {
+                    log::info!("remote monitors: {} ({})", monitors.len(), String::from_utf8_lossy(bytes));
+                    monitors
+                }
+                Err(error) => {
+                    log::warn!("remote monitor information ignored ({error}): {:?}", String::from_utf8_lossy(&bytes[..bytes.len().min(200)]));
+                    Vec::new()
+                }
+            },
+        };
         let peer = PeerSummary {
             display_name: name.filter(|n| !n.is_empty()),
             version: version.clone(),

@@ -34,6 +34,9 @@ pub struct Settings {
     pub record_fps: u32,
     /// Recording quality: "small", "balanced" or "high".
     pub record_quality: String,
+    /// Play the other computer's sound as soon as a session connects. Off by
+    /// default so a support agent can focus on the screen.
+    pub computer_audio_on_connect: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +59,7 @@ impl Default for Settings {
             notified_update: None,
             record_fps: 15,
             record_quality: "balanced".into(),
+            computer_audio_on_connect: false,
         }
     }
 }
